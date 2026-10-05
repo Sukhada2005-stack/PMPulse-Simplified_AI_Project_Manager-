@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import {
   ArrowLeft,
   Pencil,
@@ -61,16 +62,18 @@ function formatFileSize(bytes) {
 }
 
 export default function PersonalProfile({ user, onBack }) {
+  const { user: authUser, updateUser, refreshUsers } = useAuth();
+  const currentUser = authUser || user;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  const isPM = user?.user_type === 'pm';
+  const isPM = currentUser?.user_type === 'pm';
 
   // Profile data state
   const [profileData, setProfileData] = useState({
-    name: user?.full_name || '',
-    role: isPM ? '' : (user?.role_title || ''),
+    name: currentUser?.full_name || '',
+    role: isPM ? '' : (currentUser?.role_title || ''),
     experience: '',
     about: '',
     resumeName: null,
@@ -78,7 +81,7 @@ export default function PersonalProfile({ user, onBack }) {
     resumeType: null,
     resumeSize: null,
     skills: [],
-    avatarUrl: user?.avatar_url || null
+    avatarUrl: currentUser?.avatar_url || null
   });
 
   // Individual edit mode states for left section fields
@@ -148,10 +151,10 @@ export default function PersonalProfile({ user, onBack }) {
         const res = await api.profile.getMe();
         if (res?.profile && isMounted) {
           const p = res.profile;
-          const isPmUser = (user?.user_type === 'pm');
+          const isPmUser = (currentUser?.user_type === 'pm');
           setProfileData({
-            name: p.full_name || user?.full_name || '',
-            role: isPmUser ? (p.role_title || '') : (p.role_title || user?.role_title || ''),
+            name: p.full_name || currentUser?.full_name || '',
+            role: isPmUser ? (p.role_title || '') : (p.role_title || currentUser?.role_title || ''),
             experience: p.experience || '',
             about: p.about || '',
             resumeName: p.resume_data ? (p.resume_name || null) : null,
@@ -159,7 +162,7 @@ export default function PersonalProfile({ user, onBack }) {
             resumeType: p.resume_type || null,
             resumeSize: p.resume_size || null,
             skills: Array.isArray(p.skills) ? p.skills : [],
-            avatarUrl: p.avatar_url || user?.avatar_url || null
+            avatarUrl: p.avatar_url || currentUser?.avatar_url || null
           });
         }
       } catch (err) {
@@ -171,7 +174,7 @@ export default function PersonalProfile({ user, onBack }) {
 
     loadUserProfile();
     return () => { isMounted = false; };
-  }, [user?.id]);
+  }, [currentUser?.id]);
 
   // Save changes to database helper
   const saveToDatabase = async (updatedFields) => {
@@ -457,16 +460,29 @@ export default function PersonalProfile({ user, onBack }) {
       const reader = new FileReader();
       reader.onloadend = async () => {
         const base64Data = reader.result;
+        setProfileData(prev => ({ ...prev, avatarUrl: base64Data }));
         await saveToDatabase({ avatarUrl: base64Data });
-        // Synchronize with cached user in localStorage so navigation bar updates instantly
+
+        // Synchronize with AuthContext state
+        updateUser({ avatar_url: base64Data });
+
+        // Synchronize with cached user in localStorage so navigation & all components update instantly
         try {
-          const storedUser = localStorage.getItem('user');
+          const storedUser = localStorage.getItem('pulsepm_user');
           if (storedUser) {
             const parsed = JSON.parse(storedUser);
             parsed.avatar_url = base64Data;
-            localStorage.setItem('user', JSON.stringify(parsed));
+            localStorage.setItem('pulsepm_user', JSON.stringify(parsed));
           }
         } catch {}
+
+        if (typeof refreshUsers === 'function') {
+          refreshUsers();
+        }
+
+        window.dispatchEvent(new CustomEvent('pmpulse_avatar_updated', {
+          detail: { userId: currentUser?.id, avatar_url: base64Data }
+        }));
       };
       reader.readAsDataURL(file);
     }
@@ -475,15 +491,28 @@ export default function PersonalProfile({ user, onBack }) {
 
   const handleRemoveAvatar = async () => {
     setShowAvatarModal(false);
+    setProfileData(prev => ({ ...prev, avatarUrl: null }));
     await saveToDatabase({ avatarUrl: null });
+
+    // Synchronize with AuthContext state
+    updateUser({ avatar_url: null });
+
     try {
-      const storedUser = localStorage.getItem('user');
+      const storedUser = localStorage.getItem('pulsepm_user');
       if (storedUser) {
         const parsed = JSON.parse(storedUser);
         parsed.avatar_url = null;
-        localStorage.setItem('user', JSON.stringify(parsed));
+        localStorage.setItem('pulsepm_user', JSON.stringify(parsed));
       }
     } catch {}
+
+    if (typeof refreshUsers === 'function') {
+      refreshUsers();
+    }
+
+    window.dispatchEvent(new CustomEvent('pmpulse_avatar_updated', {
+      detail: { userId: currentUser?.id, avatar_url: null }
+    }));
   };
 
   return (

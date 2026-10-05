@@ -790,14 +790,18 @@ export default function PMDetailsPage({ pm, onBack }) {
                         <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100">
                           <div className="flex items-center gap-2.5">
                             <div
-                              className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs uppercase shrink-0"
+                              className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs uppercase shrink-0 overflow-hidden"
                               style={{
                                 background: 'rgba(99, 102, 241, 0.2)',
                                 color: '#818cf8',
                                 border: '1px solid rgba(99, 102, 241, 0.4)'
                               }}
                             >
-                              {(emp.full_name || emp.name || '?').trim().charAt(0)}
+                              {emp.avatar_url ? (
+                                <img src={emp.avatar_url} alt={emp.full_name || emp.name || 'Member'} className="w-full h-full object-cover" />
+                              ) : (
+                                (emp.full_name || emp.name || '?').trim().charAt(0)
+                              )}
                             </div>
                             <span>{emp.full_name || emp.name}</span>
                           </div>

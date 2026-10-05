@@ -184,7 +184,17 @@ export function AuthProvider({ children }) {
   };
 
   const updateUser = (newData) => {
-    setUser(prev => prev ? { ...prev, ...newData } : null);
+    setUser(prev => {
+      if (!prev) return null;
+      const updated = { ...prev, ...newData };
+      try {
+        localStorage.setItem('pulsepm_user', JSON.stringify(updated));
+      } catch (err) {
+        console.error('Failed to sync pulsepm_user in localStorage', err);
+      }
+      return updated;
+    });
+    setAllUsers(prev => prev.map(u => (u.id === user?.id || (newData.id && u.id === newData.id)) ? { ...u, ...newData } : u));
   };
 
   return (

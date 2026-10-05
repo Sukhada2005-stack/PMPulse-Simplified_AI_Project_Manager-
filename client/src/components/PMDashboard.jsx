@@ -78,7 +78,7 @@ const isSprintExpired = (config) => {
 };
 
 export default function PMDashboard({ onNavigateTab, onSelectEmployee360, selectedWorkspace, initialSidebarView }) {
-  const { user } = useAuth();
+  const { user, allUsers } = useAuth();
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       // Parse the stored user object from login
@@ -205,6 +205,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     return wsId ? getSafeStorage(`pmpulse_workspaceTasks_${wsId}`, []) : [];
   });
   const [isUploading, setIsUploading] = useState(false);
+  const [uploadWarning, setUploadWarning] = useState(null);
+  const [isWorkspaceActionsOpen, setIsWorkspaceActionsOpen] = useState(false);
   const [isAddTaskModalOpen, setIsAddTaskModalOpen] = useState(false);
   const [newTaskName, setNewTaskName] = useState('');
   const [listTasks, setListTasks] = useState(() => {
@@ -1606,7 +1608,13 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     
     // Prevent any other file types from processing
     if (!file.name.endsWith('.xlsx') && file.type !== 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
-      alert("Please upload a valid .xlsx file.");
+      const typeErr = "Please upload a valid .xlsx file.";
+      setUploadWarning({
+        message: typeErr,
+        missingColumns: [],
+        note: null
+      });
+      alert(typeErr);
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
@@ -1615,6 +1623,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     formData.append('file', file);
     
     setIsUploading(true);
+    setUploadWarning(null);
     try {
       const token = localStorage.getItem('pulsepm_token');
       // Secure POST request to backend API
@@ -1629,15 +1638,33 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       
       if (response.ok && data.tasks) {
         setWorkspaceTasks(data.tasks);
+        setUploadWarning(null);
         if (selectedWorkspace?.id) {
           try { window.localStorage.setItem(`pmpulse_workspaceTasks_${selectedWorkspace.id}`, JSON.stringify(data.tasks)); } catch (e) {}
         }
       } else {
-        alert(data.error || "Failed to import tasks.");
+        const errorMsg = data.error || "Failed to import tasks.";
+        let missing = data.missingColumns || [];
+        if (!missing.length && errorMsg.includes("Missing column(s):")) {
+          const match = errorMsg.match(/Missing column\(s\):\s*([^.]+)/i);
+          if (match && match[1]) {
+            missing = match[1].split(',').map(s => s.trim()).filter(Boolean);
+          }
+        }
+        setUploadWarning({
+          message: errorMsg,
+          missingColumns: missing,
+          note: data.note || "It is not necessary that the columns must be filled with data, just the file to be imported must have the columns specified."
+        });
       }
     } catch (err) {
       console.error("Upload error", err);
-      alert("An error occurred during upload. Please try again.");
+      const errorMsg = "An error occurred during upload. Please try again.";
+      setUploadWarning({
+        message: errorMsg,
+        missingColumns: [],
+        note: null
+      });
     } finally {
       setIsUploading(false);
       // Reset input to allow re-uploading the same file if needed
@@ -2569,62 +2596,99 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                 {selectedWorkspace?.title || selectedWorkspace?.name || 'No Workspace Selected'}
                 {selectedWorkspace && (
                   <div className="ml-4 flex items-center gap-2">
+                    {/* Action Kebab Menu Toggle Button */}
                     <button
-                      onClick={openAddMemberModal}
-                      className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700"
+                      type="button"
+                      onClick={() => setIsWorkspaceActionsOpen(prev => !prev)}
+                      className={`flex items-center justify-center w-8 h-8 rounded-md border transition-all duration-300 shadow-sm cursor-pointer ${
+                        isWorkspaceActionsOpen
+                          ? 'bg-yellow-500/15 border-yellow-500/40 text-yellow-600 dark:text-yellow-400'
+                          : 'bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                      }`}
+                      title={isWorkspaceActionsOpen ? "Collapse workspace actions" : "Expand workspace actions"}
+                      aria-label="Workspace Actions Menu"
                     >
-                      <Users size={16} />
-                      + Members
+                      <MoreHorizontal
+                        size={18}
+                        className="transition-transform duration-300 ease-out"
+                        style={{
+                          transform: isWorkspaceActionsOpen ? 'rotate(0deg)' : 'rotate(90deg)',
+                        }}
+                      />
                     </button>
-                    <button
-                      onClick={openCheckMembersModal}
-                      className="flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shadow-sm"
+
+                    {/* Sliding Action Buttons Container */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        maxWidth: isWorkspaceActionsOpen ? '850px' : '0px',
+                        opacity: isWorkspaceActionsOpen ? 1 : 0,
+                        transform: isWorkspaceActionsOpen ? 'translateX(0)' : 'translateX(-8px)',
+                        overflow: 'hidden',
+                        transition: 'all 0.35s cubic-bezier(0.4, 0, 0.2, 1)',
+                        whiteSpace: 'nowrap',
+                        pointerEvents: isWorkspaceActionsOpen ? 'auto' : 'none',
+                      }}
                     >
-                      <UserCheck size={16} />
-                      Check members
-                    </button>
-                    {(user?.user_type === 'pm' || currentUser?.user_type === 'pm') && (
-                      <>
-                        <button
-                          onClick={() => {
-                            if (typeof setSelectedProject === 'function') setSelectedProject(selectedWorkspace);
-                            if (typeof setCurrentView === 'function') setCurrentView('matrix');
-                            if (typeof onNavigateTab === 'function' && selectedWorkspace?.id) onNavigateTab('calendar_matrix', selectedWorkspace.id);
-                          }}
-                          className="flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shadow-sm"
-                          title="Open Calendar Matrix for this Project"
-                        >
-                          <Grid2x2 size={16} className="text-yellow-500" />
-                          <span>Matrix</span>
-                          <ArrowRight size={14} className="text-slate-400" />
-                        </button>
-                        <button
-                          onClick={() => {
-                            if (selectedWorkspace?.id) {
-                              setOverviewFilter(selectedWorkspace.id);
-                            }
-                            setSidebarView('overview');
-                            if (typeof onNavigateTab === 'function' && selectedWorkspace?.id) {
-                              onNavigateTab('dashboard', selectedWorkspace.id, 'overview');
-                            }
-                          }}
-                          className="flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shadow-sm"
-                          title="Open Performance Overview & Summary for this Project"
-                        >
-                          <TrendingUp size={16} className="text-yellow-500" />
-                          <span>Summary</span>
-                          <ArrowRight size={14} className="text-slate-400" />
-                        </button>
-                        <button
-                          onClick={() => setShowExecutiveReportModal(true)}
-                          className="flex items-center gap-2 bg-gradient-to-r from-yellow-500/10 to-amber-500/15 hover:from-yellow-500/20 hover:to-amber-500/25 dark:from-yellow-500/15 dark:to-amber-500/20 text-yellow-700 dark:text-yellow-400 px-3 py-1.5 rounded-md text-sm font-bold transition-all border border-yellow-500/40 dark:border-yellow-500/50 shadow-sm hover:shadow"
-                          title="Generate Boardroom-Ready One-Click Executive Sprint Report (PDF / Slide Deck)"
-                        >
-                          <FileText size={16} className="text-yellow-600 dark:text-yellow-400" />
-                          <span>Executive Deck</span>
-                        </button>
-                      </>
-                    )}
+                      <button
+                        onClick={openAddMemberModal}
+                        className="flex items-center gap-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shrink-0"
+                      >
+                        <Users size={16} />
+                        + Members
+                      </button>
+                      <button
+                        onClick={openCheckMembersModal}
+                        className="flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
+                      >
+                        <UserCheck size={16} />
+                        Check members
+                      </button>
+                      {(user?.user_type === 'pm' || currentUser?.user_type === 'pm') && (
+                        <>
+                          <button
+                            onClick={() => {
+                              if (typeof setSelectedProject === 'function') setSelectedProject(selectedWorkspace);
+                              if (typeof setCurrentView === 'function') setCurrentView('matrix');
+                              if (typeof onNavigateTab === 'function' && selectedWorkspace?.id) onNavigateTab('calendar_matrix', selectedWorkspace.id);
+                            }}
+                            className="flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
+                            title="Open Calendar Matrix for this Project"
+                          >
+                            <Grid2x2 size={16} className="text-yellow-500" />
+                            <span>Matrix</span>
+                            <ArrowRight size={14} className="text-slate-400" />
+                          </button>
+                          <button
+                            onClick={() => {
+                              if (selectedWorkspace?.id) {
+                                setOverviewFilter(selectedWorkspace.id);
+                              }
+                              setSidebarView('overview');
+                              if (typeof onNavigateTab === 'function' && selectedWorkspace?.id) {
+                                onNavigateTab('dashboard', selectedWorkspace.id, 'overview');
+                              }
+                            }}
+                            className="flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-200 dark:border-slate-700 shadow-sm shrink-0"
+                            title="Open Performance Overview & Summary for this Project"
+                          >
+                            <TrendingUp size={16} className="text-yellow-500" />
+                            <span>Summary</span>
+                            <ArrowRight size={14} className="text-slate-400" />
+                          </button>
+                          <button
+                            onClick={() => setShowExecutiveReportModal(true)}
+                            className="flex items-center gap-2 bg-gradient-to-r from-yellow-500/10 to-amber-500/15 hover:from-yellow-500/20 hover:to-amber-500/25 dark:from-yellow-500/15 dark:to-amber-500/20 text-yellow-700 dark:text-yellow-400 px-3 py-1.5 rounded-md text-sm font-bold transition-all border border-yellow-500/40 dark:border-yellow-500/50 shadow-sm hover:shadow shrink-0"
+                            title="Generate Boardroom-Ready One-Click Executive Sprint Report (PDF / Slide Deck)"
+                          >
+                            <FileText size={16} className="text-yellow-600 dark:text-yellow-400" />
+                            <span>Executive Deck</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
               </h1>
@@ -2864,13 +2928,74 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                   onChange={handleFileUpload}
                 />
 
+                {/* Upload Warning Alert Banner */}
+                {uploadWarning && (
+                  <div className="mb-6 p-4 rounded-xl border border-amber-500/40 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent dark:from-amber-950/50 dark:via-amber-900/20 dark:to-transparent backdrop-blur-sm shadow-md transition-all">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div className="p-2 rounded-lg bg-amber-500/20 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">
+                          <AlertTriangle className="w-5 h-5" />
+                        </div>
+                        <div className="space-y-2 min-w-0">
+                          <div>
+                            <h4 className="text-sm font-semibold text-amber-900 dark:text-amber-200 tracking-tight flex items-center gap-2">
+                              Upload Warning — Column Format Required
+                            </h4>
+                            <p className="text-xs text-amber-800/90 dark:text-amber-300/90 mt-1 leading-relaxed">
+                              Files to be imported here, must be assembled in the tabular format with columns: <span className="font-semibold text-amber-950 dark:text-amber-100">&quot;Task Name&quot;, &quot;Status&quot;, &quot;Assignee&quot;, &quot;Due Date&quot;, &quot;Priority&quot;, &quot;Added On&quot;</span> for the ease of importing.
+                            </p>
+                          </div>
+
+                          {/* Missing Columns Badges */}
+                          {uploadWarning.missingColumns && uploadWarning.missingColumns.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <span className="text-[11px] font-bold text-red-600 dark:text-red-400 uppercase tracking-wider mr-1">Missing column(s):</span>
+                              {uploadWarning.missingColumns.map((col, idx) => (
+                                <span 
+                                  key={idx} 
+                                  className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11.5px] font-semibold bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-300/80 dark:border-red-800/60 shadow-xs"
+                                >
+                                  ✕ {col}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {/* Data requirement note callout */}
+                          <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-amber-500/10 dark:bg-amber-400/10 border-l-2 border-amber-500 text-xs text-amber-900 dark:text-amber-200/95 font-medium leading-relaxed">
+                            <span className="text-amber-600 dark:text-amber-400 font-bold shrink-0">ℹ️ Note:</span>
+                            <span>{uploadWarning.note || "It is not necessary that the columns must be filled with data, just the file to be imported must have the columns specified."}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <button 
+                        type="button" 
+                        onClick={() => setUploadWarning(null)} 
+                        className="p-1 rounded-md text-amber-700 dark:text-amber-400 hover:text-amber-950 dark:hover:text-amber-100 hover:bg-amber-500/20 transition-colors shrink-0"
+                        title="Dismiss warning"
+                      >
+                        <X size={16} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Condition A (No Data) */}
                 {workspaceTasks.length === 0 ? (
                   <div className="flex flex-col items-center justify-center py-12 text-center">
                     <Inbox className="w-12 h-12 text-slate-300 dark:text-slate-600 mb-4" />
-                    <p className="text-slate-500 dark:text-slate-400 mb-6">
+                    <p className="text-slate-500 dark:text-slate-400 mb-4">
                       No overall tasks available for this workspace
                     </p>
+                    <div className="max-w-xl mx-auto mb-6 px-4 py-3 bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-800/40 rounded-lg text-blue-900 dark:text-blue-200 text-xs sm:text-sm text-center leading-relaxed shadow-sm">
+                      <p className="font-medium mb-1">
+                        Files to be imported here, must be assembled in the tabular format with columns &quot;Task Name&quot;, &quot;Status&quot;, &quot;Assignee&quot;, &quot;Due Date&quot;, &quot;Priority&quot;, &quot;Added On&quot; for the ease of importing
+                      </p>
+                      <p className="text-[11.5px] opacity-85 text-blue-800/90 dark:text-blue-300/80 font-normal">
+                        (Note: It is not necessary that the columns must be filled with data, just the file to be imported must have the columns specified)
+                      </p>
+                    </div>
                     <button 
                       onClick={() => fileInputRef.current?.click()}
                       disabled={isUploading}
@@ -4359,9 +4484,18 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                         )}
                         
                         {/* Avatar */}
-                        <div className="w-8 h-8 rounded-full bg-yellow-500/10 text-yellow-600 dark:text-yellow-500 flex items-center justify-center text-sm font-bold uppercase shrink-0">
-                          {member.name ? member.name.charAt(0) : '?'}
-                        </div>
+                        {(() => {
+                          const mAvatar = member.avatar_url || allUsers?.find(u => (member.id && u.id === member.id) || (member.email && u.email?.toLowerCase() === member.email?.toLowerCase()))?.avatar_url;
+                          return (
+                            <div className="w-8 h-8 rounded-full bg-yellow-500/10 text-yellow-600 dark:text-yellow-500 flex items-center justify-center text-sm font-bold uppercase shrink-0 overflow-hidden">
+                              {mAvatar ? (
+                                <img src={mAvatar} alt={member.name || 'Member'} className="w-full h-full object-cover" />
+                              ) : (
+                                member.name ? member.name.charAt(0) : '?'
+                              )}
+                            </div>
+                          );
+                        })()}
                         
                         {/* Name & Email */}
                         <div className="min-w-0">
@@ -4421,7 +4555,15 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                 <div>
                   <label className="block text-xs font-medium text-slate-500 mb-1">Assignee</label>
                   <div className="flex items-center gap-2 text-slate-800 dark:text-slate-300 font-medium">
-                    <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center text-blue-500 dark:text-blue-400"><User size={12}/></div>
+                    {(() => {
+                      const assigneeUser = allUsers?.find(u => u.full_name === selectedTaskModal.assignee || u.email === selectedTaskModal.assignee);
+                      const aAvatar = selectedTaskModal.assigneeAvatar || assigneeUser?.avatar_url;
+                      return aAvatar ? (
+                        <img src={aAvatar} alt={selectedTaskModal.assignee} className="w-6 h-6 rounded-full object-cover shrink-0" />
+                      ) : (
+                        <div className="w-6 h-6 rounded-full bg-blue-500/20 flex items-center justify-center text-blue-500 dark:text-blue-400 shrink-0"><User size={12}/></div>
+                      );
+                    })()}
                     {selectedTaskModal.assignee || 'Unassigned'}
                   </div>
                 </div>

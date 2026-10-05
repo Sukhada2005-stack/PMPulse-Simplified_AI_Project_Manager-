@@ -149,7 +149,13 @@ export default function Employee360View({ employeeId, onBack }) {
           <div className="jira-card p-6 border-l-4 border-l-[var(--acube-gold)]" style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-6">
               <div className="flex items-center gap-4">
-
+                <div className="w-14 h-14 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border-2 border-[var(--acube-gold)] flex items-center justify-center font-bold text-lg shrink-0 overflow-hidden shadow-md">
+                  {emp.avatar_url ? (
+                    <img src={emp.avatar_url} alt={emp.full_name} className="w-full h-full object-cover" />
+                  ) : (
+                    emp.full_name ? emp.full_name.charAt(0).toUpperCase() : 'U'
+                  )}
+                </div>
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-xl font-black" style={{ color: 'var(--color-text-1)' }}>{emp.full_name}</h2>

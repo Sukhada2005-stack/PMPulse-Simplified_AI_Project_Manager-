@@ -163,12 +163,14 @@ export default function WorkforceDirectory({ onSelectEmployee360 }) {
     window.addEventListener('pmpulse_listTasks_updated', handleSyncTasks);
     window.addEventListener('pmpulse_boardTasks_updated', handleSyncTasks);
     window.addEventListener('pmpulse_workspaceTasks_updated', handleSyncTasks);
+    window.addEventListener('pmpulse_avatar_updated', handleSyncTasks);
 
     return () => {
       window.removeEventListener('storage', handleSyncTasks);
       window.removeEventListener('pmpulse_listTasks_updated', handleSyncTasks);
       window.removeEventListener('pmpulse_boardTasks_updated', handleSyncTasks);
       window.removeEventListener('pmpulse_workspaceTasks_updated', handleSyncTasks);
+      window.removeEventListener('pmpulse_avatar_updated', handleSyncTasks);
     };
   }, []);
 
@@ -813,8 +815,12 @@ export default function WorkforceDirectory({ onSelectEmployee360 }) {
                     {/* Contributor Name & Email */}
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center justify-center font-bold text-xs shrink-0">
-                          {emp.full_name ? emp.full_name.charAt(0).toUpperCase() : 'U'}
+                        <div className="w-8 h-8 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden">
+                          {emp.avatar_url ? (
+                            <img src={emp.avatar_url} alt={emp.full_name} className="w-full h-full object-cover" />
+                          ) : (
+                            emp.full_name ? emp.full_name.charAt(0).toUpperCase() : 'U'
+                          )}
                         </div>
                         <div className="min-w-0">
                           <h4 className="font-bold text-slate-900 dark:text-white text-xs truncate max-w-[200px] sm:max-w-xs">
@@ -996,7 +1002,13 @@ export default function WorkforceDirectory({ onSelectEmployee360 }) {
               <div>
                 <div className="flex items-start justify-between gap-3 mb-3.5">
                   <div className="flex items-center gap-3">
-
+                    <div className="w-9 h-9 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 flex items-center justify-center font-bold text-xs shrink-0 overflow-hidden">
+                      {emp.avatar_url ? (
+                        <img src={emp.avatar_url} alt={emp.full_name} className="w-full h-full object-cover" />
+                      ) : (
+                        emp.full_name ? emp.full_name.charAt(0).toUpperCase() : 'U'
+                      )}
+                    </div>
                     <div>
                       <h3 className="font-bold text-sm" style={{ color: 'var(--color-text-1)' }}>
                         {emp.full_name}

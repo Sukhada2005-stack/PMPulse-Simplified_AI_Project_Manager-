@@ -27,6 +27,7 @@ export const generateSummary = async (req, res) => {
                 u.id as user_id,
                 u.full_name as employee_name,
                 u.role_title as employee_role,
+                u.avatar_url as employee_avatar,
                 t.id as task_id,
                 t.title as task_title,
                 t.description as task_desc,
@@ -155,6 +156,82 @@ export const generateSummary = async (req, res) => {
                 critical_impediments: ['No active blockers reported in this date window.'],
                 delivery_forecast: 'Awaiting team submissions to establish milestone velocity and trajectory.'
             };
+
+            if (dimension === 'fleet_level') {
+                const pmProjects = db.prepare(`
+                    SELECT p.id, p.title, p.status, p.category, p.priority,
+                           COUNT(t.id) as total_tasks,
+                           SUM(CASE WHEN t.status IN ('completed', 'done', 'Done') THEN 1 ELSE 0 END) as completed_tasks,
+                           SUM(CASE WHEN t.status IN ('in_progress', 'In Progress', 'in_review') THEN 1 ELSE 0 END) as active_tasks
+                    FROM projects p
+                    LEFT JOIN tasks t ON p.id = t.project_id
+                    WHERE p.manager_id = ?
+                    GROUP BY p.id
+                    ORDER BY p.title ASC
+                `).all(req.user.id);
+
+                emptyResult.fleet_project_progress = pmProjects.map(p => ({
+                    project_id: p.id,
+                    title: p.title,
+                    status: p.status,
+                    category: p.category || 'General',
+                    priority: p.priority || 'Medium',
+                    total_tasks: p.total_tasks,
+                    completed_tasks: p.completed_tasks,
+                    active_tasks: p.active_tasks,
+                    progress_percentage: p.total_tasks > 0 ? Math.round((p.completed_tasks / p.total_tasks) * 100) : 0,
+                    active_contributors_count: 0,
+                    active_contributors: [],
+                    blocker_count: 0,
+                    health: 'Healthy'
+                }));
+
+                const allocationsRows = db.prepare(`
+                    SELECT pm.user_id, u.full_name, u.role_title, u.avatar_url, pm.project_id, p.title as project_title
+                    FROM project_members pm
+                    JOIN users u ON pm.user_id = u.id
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE p.manager_id = ?
+                `).all(req.user.id);
+
+                const userAllocatedProjects = {};
+                allocationsRows.forEach(row => {
+                    if (!userAllocatedProjects[row.user_id]) {
+                        userAllocatedProjects[row.user_id] = {
+                            name: row.full_name,
+                            role: row.role_title,
+                            avatar_url: row.avatar_url,
+                            projects: []
+                        };
+                    }
+                    userAllocatedProjects[row.user_id].projects.push({
+                        id: row.project_id,
+                        title: row.project_title
+                    });
+                });
+
+                emptyResult.fleet_employee_engagement = Object.keys(userAllocatedProjects).map(userId => {
+                    const u = userAllocatedProjects[userId];
+                    return {
+                        user_id: Number(userId),
+                        employee_name: u.name,
+                        employee_role: u.role,
+                        avatar_url: u.avatar_url || null,
+                        total_logs: 0,
+                        allocated_projects_count: u.projects.length,
+                        allocated_projects: u.projects.map(p => p.title),
+                        active_projects_breakdown: [],
+                        focus_status: 'idle',
+                        focus_label: `No logs in timeframe (Allocated to ${u.projects.length} projects)`,
+                        focus_badge_color: 'neutral'
+                    };
+                });
+
+                emptyResult.fleet_ai_insights = {
+                    workforce_insight: 'No daily logs recorded in the selected window. Workforce allocations remain pending activity submissions.',
+                    delivery_insight: 'Project completion percentages are grounded in current milestone statuses. Active daily log updates will track delivery velocity.'
+                };
+            }
 
             return res.json({
                 success: true,
@@ -358,6 +435,141 @@ export const generateSummary = async (req, res) => {
                 const fleetAccomplishments = greenLogs.slice(-6).map(g => `• [${g.project_title}] ${g.employee_name}: ${g.work_text}`);
                 const fleetBlockers = blockerLogs.map(b => `• [${b.project_title}] ${b.employee_name}: ${b.no_work_reason}`);
 
+                // 1. Calculate Progress in % for each project under this Project Manager
+                const pmProjects = db.prepare(`
+                    SELECT p.id, p.title, p.status, p.category, p.priority,
+                           COUNT(t.id) as total_tasks,
+                           SUM(CASE WHEN t.status IN ('completed', 'done', 'Done') THEN 1 ELSE 0 END) as completed_tasks,
+                           SUM(CASE WHEN t.status IN ('in_progress', 'In Progress', 'in_review') THEN 1 ELSE 0 END) as active_tasks
+                    FROM projects p
+                    LEFT JOIN tasks t ON p.id = t.project_id
+                    WHERE p.manager_id = ?
+                    GROUP BY p.id
+                    ORDER BY p.title ASC
+                `).all(req.user.id);
+
+                const fleetProjectProgress = pmProjects.map(p => {
+                    const projLogs = rawLogs.filter(l => l.project_id === p.id);
+                    const projBlockers = projLogs.filter(l => l.has_worked === 0);
+                    const activeContributors = Array.from(new Set(projLogs.map(l => l.employee_name)));
+                    const pct = p.total_tasks > 0 ? Math.round((p.completed_tasks / p.total_tasks) * 100) : 0;
+
+                    return {
+                        project_id: p.id,
+                        title: p.title,
+                        status: p.status,
+                        category: p.category || 'General',
+                        priority: p.priority || 'Medium',
+                        total_tasks: p.total_tasks,
+                        completed_tasks: p.completed_tasks,
+                        active_tasks: p.active_tasks,
+                        progress_percentage: pct,
+                        active_contributors_count: activeContributors.length,
+                        active_contributors: activeContributors,
+                        blocker_count: projBlockers.length,
+                        health: projBlockers.length === 0 ? 'Healthy' : (projBlockers.length <= 2 ? 'Attention Needed' : 'At Risk')
+                    };
+                });
+
+                // 2. Calculate Cross-Project Engagement & Allocation for team members
+                const allocationsRows = db.prepare(`
+                    SELECT pm.user_id, u.full_name, u.role_title, u.avatar_url, pm.project_id, p.title as project_title
+                    FROM project_members pm
+                    JOIN users u ON pm.user_id = u.id
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE p.manager_id = ?
+                `).all(req.user.id);
+
+                const userAllocatedProjects = {};
+                allocationsRows.forEach(row => {
+                    if (!userAllocatedProjects[row.user_id]) {
+                        userAllocatedProjects[row.user_id] = {
+                            name: row.full_name,
+                            role: row.role_title,
+                            avatar_url: row.avatar_url,
+                            projects: []
+                        };
+                    }
+                    userAllocatedProjects[row.user_id].projects.push({
+                        id: row.project_id,
+                        title: row.project_title
+                    });
+                });
+
+                const allContributorIds = Array.from(new Set([
+                    ...rawLogs.map(l => l.user_id),
+                    ...Object.keys(userAllocatedProjects).map(Number)
+                ]));
+
+                const fleetEmployeeEngagement = allContributorIds.map(userId => {
+                    const empLogs = rawLogs.filter(l => l.user_id === userId);
+                    const totalEmpLogs = empLogs.length;
+                    const name = empLogs[0]?.employee_name || userAllocatedProjects[userId]?.name || 'Contributor';
+                    const role = empLogs[0]?.employee_role || userAllocatedProjects[userId]?.role || 'Team Member';
+                    const allocated = userAllocatedProjects[userId]?.projects || [];
+
+                    const projCountMap = {};
+                    empLogs.forEach(l => {
+                        if (!projCountMap[l.project_title]) {
+                            projCountMap[l.project_title] = {
+                                project_id: l.project_id,
+                                project_title: l.project_title,
+                                count: 0,
+                                green_count: 0,
+                                blocker_count: 0
+                            };
+                        }
+                        projCountMap[l.project_title].count++;
+                        if (l.has_worked === 1) projCountMap[l.project_title].green_count++;
+                        if (l.has_worked === 0) projCountMap[l.project_title].blocker_count++;
+                    });
+
+                    const activeBreakdown = Object.values(projCountMap).map(p => ({
+                        ...p,
+                        percentage: totalEmpLogs > 0 ? Math.round((p.count / totalEmpLogs) * 100) : 0
+                    })).sort((a, b) => b.count - a.count);
+
+                    let focusStatus = 'idle';
+                    let focusLabel = 'No logs in timeframe';
+                    let focusBadgeColor = 'neutral';
+
+                    if (totalEmpLogs > 0) {
+                        if (activeBreakdown.length === 1) {
+                            focusStatus = 'single_project';
+                            const allocatedCount = allocated.length;
+                            focusLabel = allocatedCount > 1
+                                ? `100% Focused on "${activeBreakdown[0].project_title}" (Allocated to ${allocatedCount} projects)`
+                                : `100% Focused on "${activeBreakdown[0].project_title}"`;
+                            focusBadgeColor = 'amber';
+                        } else {
+                            const topPct = activeBreakdown[0].percentage;
+                            if (topPct <= 60) {
+                                focusStatus = 'balanced';
+                                focusLabel = `Balanced across ${activeBreakdown.length} projects`;
+                                focusBadgeColor = 'emerald';
+                            } else {
+                                focusStatus = 'skewed';
+                                focusLabel = `Skewed: ${topPct}% in "${activeBreakdown[0].project_title}"`;
+                                focusBadgeColor = 'purple';
+                            }
+                        }
+                    }
+
+                    return {
+                        user_id: userId,
+                        employee_name: name,
+                        employee_role: role,
+                        avatar_url: empLogs[0]?.employee_avatar || userAllocatedProjects[userId]?.avatar_url || null,
+                        total_logs: totalEmpLogs,
+                        allocated_projects_count: allocated.length,
+                        allocated_projects: allocated.map(a => a.title),
+                        active_projects_breakdown: activeBreakdown,
+                        focus_status: focusStatus,
+                        focus_label: focusLabel,
+                        focus_badge_color: focusBadgeColor
+                    };
+                }).filter(e => e.total_logs > 0 || e.allocated_projects_count > 0);
+
                 synthesisResult = {
                     dimension: 'Overall / Fleet-Level Summary (Company-Wide Overview)',
                     title: 'Fleet-Wide Executive Digest & Macro Productivity Report',
@@ -393,7 +605,17 @@ export const generateSummary = async (req, res) => {
                         : ['Zero active blockers reported across the fleet.'],
                     weekly_executive_digest: blockerLogs.length > 0
                         ? `PM Action Recommended: Triage ${blockerLogs.length} logged blocker(s) across active projects to maintain team velocity.`
-                        : `All initiatives running with nominal cadence. Daily log compliance is steady across teams.`
+                        : `All initiatives running with nominal cadence. Daily log compliance is steady across teams.`,
+                    fleet_project_progress: fleetProjectProgress,
+                    fleet_employee_engagement: fleetEmployeeEngagement,
+                    fleet_ai_insights: {
+                        workforce_insight: fleetEmployeeEngagement.length > 0 && fleetEmployeeEngagement[0]?.active_projects_breakdown?.length > 0
+                            ? `Workforce engagement is heavily concentrated on "${fleetEmployeeEngagement[0].active_projects_breakdown[0].project_title}", with key contributors dedicated to single-project delivery while secondary projects experience allocation constraints.`
+                            : 'Workforce allocation is evenly distributed across tracked deliverables.',
+                        delivery_insight: fleetProjectProgress.length > 0
+                            ? `Portfolio delivery progress is led by "${fleetProjectProgress.find(p => p.progress_percentage > 0)?.title || fleetProjectProgress[0].title}" (${fleetProjectProgress.find(p => p.progress_percentage > 0)?.progress_percentage || 0}% complete), while secondary initiatives require active velocity progression.`
+                            : 'All initiatives are tracking against baseline milestone targets.'
+                    }
                 };
                 break;
             }
@@ -410,10 +632,19 @@ export const generateSummary = async (req, res) => {
                     contributors: uniqueEmployees,
                     metrics: synthesisResult.metrics,
                     recent_accomplishments: greenLogs.slice(-5).map(g => ({ contributor: g.employee_name, task: g.task_title, log: g.work_text })),
-                    active_blockers: blockerLogs.slice(-5).map(b => ({ contributor: b.employee_name, task: b.task_title, blocker: b.no_work_reason }))
+                    active_blockers: blockerLogs.slice(-5).map(b => ({ contributor: b.employee_name, task: b.task_title, blocker: b.no_work_reason })),
+                    fleet_project_progress: (synthesisResult.fleet_project_progress || []).map(p => ({ title: p.title, progress_pct: `${p.progress_percentage}%`, tasks: `${p.completed_tasks}/${p.total_tasks}`, health: p.health })),
+                    fleet_employee_engagement: (synthesisResult.fleet_employee_engagement || []).map(e => ({ name: e.employee_name, total_logs: e.total_logs, focus: e.focus_label, breakdown: e.active_projects_breakdown.map(b => `${b.project_title}: ${b.percentage}%`) }))
                 };
 
-                const prompt = `You are PulsePM's Executive PM AI Assistant. Based strictly on the provided real daily logs and quantitative metrics, write a concise, professional, high-level executive summary narrative (1 paragraph, max 4 sentences). Do NOT invent features or modules not present in the grounding data. Return ONLY the narrative text.`;
+                const isFleet = dimension === 'fleet_level';
+                const prompt = isFleet
+                    ? `You are PulsePM's Executive PM AI Assistant. Based strictly on the provided real daily logs, project completion metrics, and workforce cross-project engagement data, generate a deep executive portfolio synthesis. Return valid JSON only with keys:
+"executive_summary": (1 paragraph, max 4 sentences synthesizing overall fleet health, delivery velocity, and workforce balance),
+"workforce_insight": (1-2 sentences on employee focus and allocation balance, identifying if key contributors are balanced or single-project focused, and any friction points),
+"delivery_insight": (1-2 sentences on project completion percentages and delivery velocity across the portfolio).
+Return ONLY JSON without markdown backticks.`
+                    : `You are PulsePM's Executive PM AI Assistant. Based strictly on the provided real daily logs, project completion metrics, and workforce cross-project engagement data, write a concise, professional, high-level executive summary narrative (1 paragraph, max 4 sentences). Explicitly highlight project completion rates and workforce cross-project allocation balance (identifying if key contributors are balanced across multiple projects or single-project focused). Do NOT invent features or modules not present in the grounding data. Return ONLY the narrative text.`;
 
                 const aiNarrative = await Promise.race([
                     callGeminiAPI(prompt, aiContext, "Generate executive synthesis narrative"),
@@ -421,7 +652,23 @@ export const generateSummary = async (req, res) => {
                 ]);
 
                 if (aiNarrative && typeof aiNarrative === 'string' && !aiNarrative.startsWith('⚠️') && !aiNarrative.startsWith('Error')) {
-                    synthesisResult.executive_summary = aiNarrative.trim();
+                    if (isFleet) {
+                        try {
+                            const cleaned = aiNarrative.replace(/```json/gi, '').replace(/```/g, '').trim();
+                            const parsed = JSON.parse(cleaned);
+                            if (parsed.executive_summary) synthesisResult.executive_summary = parsed.executive_summary.trim();
+                            if (parsed.workforce_insight || parsed.delivery_insight) {
+                                synthesisResult.fleet_ai_insights = {
+                                    workforce_insight: parsed.workforce_insight ? parsed.workforce_insight.trim() : synthesisResult.fleet_ai_insights.workforce_insight,
+                                    delivery_insight: parsed.delivery_insight ? parsed.delivery_insight.trim() : synthesisResult.fleet_ai_insights.delivery_insight
+                                };
+                            }
+                        } catch (parseErr) {
+                            synthesisResult.executive_summary = aiNarrative.trim();
+                        }
+                    } else {
+                        synthesisResult.executive_summary = aiNarrative.trim();
+                    }
                 }
             } catch (aiErr) {
                 // Non-blocking: fallback seamlessly to the deterministic synthesis

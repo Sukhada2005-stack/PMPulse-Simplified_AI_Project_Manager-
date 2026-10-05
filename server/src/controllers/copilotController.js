@@ -49,7 +49,7 @@ export const callGeminiAPI = async (systemInstruction, contextData, userMessage,
     const timeout = setTimeout(() => controller.abort(), 25000);
 
     try {
-        const modelName = process.env.GEMINI_MODEL || 'gemini-3.6-flash';
+        const modelName = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
         const response = await fetch(url, {
             method: 'POST',

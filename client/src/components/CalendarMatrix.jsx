@@ -747,14 +747,18 @@ export default function CalendarMatrix({ selectedProjectId, onSelectProject, onN
                         >
                           <div className="flex items-center gap-2.5">
                             <div
-                              className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs uppercase shrink-0"
+                              className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs uppercase shrink-0 overflow-hidden"
                               style={{
                                 background: 'rgba(99, 102, 241, 0.2)',
                                 color: '#818cf8',
                                 border: '1px solid rgba(99, 102, 241, 0.4)'
                               }}
                             >
-                              {(row.employee?.full_name || row.employee?.name || '?').trim().charAt(0).toUpperCase()}
+                              {row.employee?.avatar_url ? (
+                                <img src={row.employee.avatar_url} alt={row.employee.full_name || 'Member'} className="w-full h-full object-cover" />
+                              ) : (
+                                (row.employee?.full_name || row.employee?.name || '?').trim().charAt(0).toUpperCase()
+                              )}
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="text-xs font-bold text-slate-900 dark:text-white truncate">

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useAuth } from '../context/AuthContext';
 import { 
   Search, 
   ChevronUp, 
@@ -46,6 +47,7 @@ export default function TaskFilterPanel({
   dynamicAssignees = ['Unassigned'],
   align = 'auto'
 }) {
+  const { allUsers } = useAuth();
   const panelRef = useRef(null);
   const [selectedField, setSelectedField] = useState('Priority');
 
@@ -690,9 +692,16 @@ export default function TaskFilterPanel({
                         onChange={() => toggleAssignee(a)}
                         className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500 h-3.5 w-3.5 cursor-pointer accent-blue-600"
                       />
-                      <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
-                        {isUnassigned ? '—' : a.charAt(0).toUpperCase()}
-                      </span>
+                      {(() => {
+                        const matchingUser = allUsers?.find(u => u.full_name === a || u.email === a);
+                        return matchingUser?.avatar_url && !isUnassigned ? (
+                          <img src={matchingUser.avatar_url} alt={a} className="w-5 h-5 rounded-full object-cover shrink-0" />
+                        ) : (
+                          <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-600 dark:text-slate-300 shrink-0">
+                            {isUnassigned ? '—' : a.charAt(0).toUpperCase()}
+                          </span>
+                        );
+                      })()}
                       <span className={`truncate ${isPM ? 'font-semibold text-yellow-600 dark:text-yellow-500' : isUnassigned ? 'italic text-slate-400' : 'text-slate-800 dark:text-slate-200 font-medium'}`}>
                         {a}
                       </span>

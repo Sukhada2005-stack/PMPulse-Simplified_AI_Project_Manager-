@@ -930,32 +930,113 @@ export const importProjectTasks = (req, res) => {
         }
 
         const workbook = xlsx.read(file.buffer, { type: 'buffer' });
-        const sheetName = 'ToDoTasks';
-        const sheet = workbook.Sheets[sheetName];
-        
-        if (!sheet) {
-            return res.status(400).json({ error: "Sheet 'ToDoTasks' not found in the uploaded file." });
+        if (!workbook.SheetNames || workbook.SheetNames.length === 0) {
+            return res.status(400).json({ error: 'The uploaded Excel file contains no worksheets.' });
         }
-        
+
+        // Smart Sheet Selection: Prefer 'ToDoTasks' (case-insensitive) if present, else default to the first sheet
+        let targetSheetName = workbook.SheetNames.find(
+            name => name.trim().toLowerCase() === 'todotasks'
+        );
+        if (!targetSheetName) {
+            targetSheetName = workbook.SheetNames[0];
+        }
+
+        const sheet = workbook.Sheets[targetSheetName];
+        if (!sheet) {
+            return res.status(400).json({ error: "Failed to read the worksheet from the uploaded file." });
+        }
+
+        // Extract header row to perform strict column verification
+        const headerRow = xlsx.utils.sheet_to_json(sheet, { header: 1 })[0] || [];
+        const cleanHeader = (val) => String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const fileHeaders = headerRow.map(cleanHeader).filter(Boolean);
+
+        // Required columns definitions (with aliases for backward compatibility)
+        const REQUIRED_COLUMNS = [
+            { canonical: 'Task Name', aliases: ['task name', 'task_name', 'taskname', 'issue / task / enhancement', 'issue/task/enhancement', 'title', 'task'] },
+            { canonical: 'Status', aliases: ['status'] },
+            { canonical: 'Assignee', aliases: ['assignee', 'responsible', 'assigned to', 'assigned_to'] },
+            { canonical: 'Due Date', aliases: ['due date', 'duedate', 'due_date', 'completed'] },
+            { canonical: 'Priority', aliases: ['priority'] },
+            { canonical: 'Added On', aliases: ['added on', 'added_on', 'addedon', 'added', 'added '] }
+        ];
+
+        const missingColumns = [];
+        for (const col of REQUIRED_COLUMNS) {
+            const isPresent = fileHeaders.some(h => col.aliases.includes(h));
+            if (!isPresent) {
+                missingColumns.push(col.canonical);
+            }
+        }
+
+        if (missingColumns.length > 0) {
+            return res.status(400).json({
+                error: `Files to be imported here, must be assembled in the tabular format with columns "Task Name", "Status", "Assignee", "Due Date", "Priority", "Added On" for the ease of importing. Missing column(s): ${missingColumns.join(', ')}. Note: It is not necessary that the columns must be filled with data, just the file to be imported must have the columns specified.`,
+                missingColumns,
+                requiredColumns: REQUIRED_COLUMNS.map(c => c.canonical),
+                note: "It is not necessary that the columns must be filled with data, just the file to be imported must have the columns specified."
+            });
+        }
+
         const rows = xlsx.utils.sheet_to_json(sheet);
+        if (rows.length === 0) {
+            return res.status(400).json({ error: "The uploaded worksheet contains no task data rows." });
+        }
 
         const insertTask = db.prepare(`
-            INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, due_date)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, due_date)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
         // Transaction for bulk insert
         const insertMany = db.transaction((tasksToInsert) => {
             for (const task of tasksToInsert) {
-                const title = task['Issue / Task / Enhancement'] || 'Untitled Task';
-                const description = task['Added '] || ''; // Store 'Added ' in description to preserve it
+                // Find fields matching canonicals/aliases in task object
+                const getField = (aliases, fallback = '') => {
+                    for (const key of Object.keys(task)) {
+                        const cleanKey = cleanHeader(key);
+                        if (aliases.includes(cleanKey)) {
+                            const val = task[key];
+                            if (val !== undefined && val !== null && String(val).trim() !== '') {
+                                return String(val).trim();
+                            }
+                        }
+                    }
+                    return fallback;
+                };
+
+                const title = getField(REQUIRED_COLUMNS[0].aliases, 'Untitled Task');
+                const rawStatus = getField(REQUIRED_COLUMNS[1].aliases, 'To Do');
+                const rawAssignee = getField(REQUIRED_COLUMNS[2].aliases, 'Unassigned');
+                const rawDue = getField(REQUIRED_COLUMNS[3].aliases, null);
+                const rawPriority = getField(REQUIRED_COLUMNS[4].aliases, 'Medium');
+                const addedOn = getField(REQUIRED_COLUMNS[5].aliases, '');
+
                 const startDate = new Date().toISOString().split('T')[0];
-                const rawDue = task['Due Date'] || task['dueDate'] || task['due_date'] || task['Completed'] || null;
                 const taskDueDate = (rawDue && rawDue !== '—') ? rawDue : null;
                 const endDate = taskDueDate || new Date(Date.now() + 86400000 * 7).toISOString().split('T')[0];
-                const status = 'in_progress';
-                
-                insertTask.run(projectId, req.user.id, title, description, startDate, endDate, status, taskDueDate);
+                const status = rawStatus || 'in_progress';
+                const priority = rawPriority || 'Medium';
+
+                const result = insertTask.run(projectId, req.user.id, title, addedOn, startDate, endDate, status, priority, taskDueDate);
+                const newTaskId = result.lastInsertRowid;
+
+                // Handle Assignee association if user matches
+                if (rawAssignee && rawAssignee !== 'Unassigned' && rawAssignee !== 'unassigned') {
+                    const cleanName = String(rawAssignee).replace(/\s*\(pm\)$/i, '').trim();
+                    const targetUser = db.prepare(`
+                        SELECT u.id FROM users u
+                        LEFT JOIN project_members pm ON pm.user_id = u.id AND pm.project_id = ?
+                        WHERE (TRIM(u.full_name) = ? COLLATE NOCASE OR u.email = ? COLLATE NOCASE OR CAST(u.id AS TEXT) = ?)
+                        ORDER BY CASE WHEN pm.project_id IS NOT NULL THEN 0 ELSE 1 END, u.id ASC
+                    `).get(projectId, cleanName, cleanName, cleanName);
+
+                    if (targetUser) {
+                        db.prepare('INSERT OR IGNORE INTO task_assignees (task_id, user_id) VALUES (?, ?)').run(newTaskId, targetUser.id);
+                        db.prepare('INSERT OR IGNORE INTO project_members (project_id, user_id) VALUES (?, ?)').run(projectId, targetUser.id);
+                    }
+                }
             }
         });
 
@@ -972,7 +1053,20 @@ export const importProjectTasks = (req, res) => {
         const mappedTasks = tasks.map(t => ({
             ...t,
             'Issue / Task / Enhancement': t.title,
-            'Added ': t.description
+            'Added ': t.description,
+            'Status': t.status || 'To Do',
+            'status': t.status || 'To Do',
+            'Responsible': t.assignee || 'Unassigned',
+            'assignee': t.assignee || 'Unassigned',
+            'Completed': (t.due_date && t.due_date !== '—') ? t.due_date : '—',
+            'dueDate': (t.due_date && t.due_date !== '—') ? t.due_date : '',
+            'due_date': (t.due_date && t.due_date !== '—') ? t.due_date : '',
+            'Priority': t.priority || 'Medium',
+            'priority': t.priority || 'Medium',
+            'Type': t.type || 'Task',
+            'type': t.type || 'Task',
+            'key': t.task_key || `VVM-${t.id}`,
+            'task_key': t.task_key || `VVM-${t.id}`
         }));
 
         res.json({ message: 'Tasks imported successfully', tasks: mappedTasks });
