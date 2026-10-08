@@ -305,11 +305,11 @@ export const addProjectMember = (req, res) => {
     }
 };
 
-// Update project status or deadline (PM only)
+// Update project details (PM only)
 export const updateProject = (req, res) => {
     try {
         const projectId = parseInt(req.params.id, 10);
-        const { status, end_date, priority, category } = req.body;
+        const { title, description, start_date, end_date, status, priority, category, member_ids } = req.body;
 
         const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
@@ -318,19 +318,36 @@ export const updateProject = (req, res) => {
 
         const updates = [];
         const params = [];
-        if (status) {
-            updates.push('status = ?');
-            params.push(status);
+        if (title !== undefined) {
+            if (!String(title).trim()) {
+                return res.status(400).json({ error: 'Project title cannot be empty' });
+            }
+            updates.push('title = ?');
+            params.push(String(title).trim());
         }
-        if (end_date) {
+        if (description !== undefined) {
+            updates.push('description = ?');
+            params.push(description || '');
+        }
+        if (start_date !== undefined) {
+            updates.push('start_date = ?');
+            params.push(start_date || null);
+        }
+        if (end_date !== undefined) {
             updates.push('end_date = ?');
-            params.push(end_date);
+            params.push(end_date || null);
         }
-        if (priority) {
+        if (status !== undefined) {
+            updates.push('status = ?');
+            params.push(String(status).toLowerCase().trim());
+        }
+        if (priority !== undefined) {
+            const validPriorities = ['Critical', 'High', 'Medium', 'Low'];
+            const projectPriority = validPriorities.includes(priority) ? priority : 'Medium';
             updates.push('priority = ?');
-            params.push(priority);
+            params.push(projectPriority);
         }
-        if (category) {
+        if (category !== undefined) {
             updates.push('category = ?');
             params.push(String(category).trim());
         }
@@ -338,6 +355,14 @@ export const updateProject = (req, res) => {
         if (updates.length > 0) {
             params.push(projectId);
             db.prepare(`UPDATE projects SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+        }
+
+        if (Array.isArray(member_ids)) {
+            db.prepare('DELETE FROM project_members WHERE project_id = ?').run(projectId);
+            const insertMember = db.prepare('INSERT OR IGNORE INTO project_members (project_id, user_id) VALUES (?, ?)');
+            member_ids.forEach(uid => {
+                insertMember.run(projectId, uid);
+            });
         }
 
         const updatedProject = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);

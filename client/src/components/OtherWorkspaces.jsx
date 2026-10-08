@@ -26,10 +26,15 @@ import {
   Table as TableIcon,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  Calendar,
+  User,
   MoreVertical,
   FileText,
+  Edit2,
 } from 'lucide-react';
-import { NewProjectModal, NewTaskModal } from './ProjectTaskModal';
+import { NewProjectModal, NewTaskModal, EditProjectModal } from './ProjectTaskModal';
 import ProjectChatModal from './ProjectChatModal';
 import FilterPanel from './FilterPanel';
 
@@ -42,6 +47,50 @@ const getSafeStorage = (key, fallback) => {
     console.error(`Error reading localStorage key "${key}":`, error);
     return fallback;
   }
+};
+
+export const parseTaskDate = (val) => {
+  if (!val || val === '—' || val === '-') return null;
+  if (typeof val === 'number') {
+    if (val > 25000 && val < 60000) return new Date((val - 25569) * 86400 * 1000);
+    return new Date(val);
+  }
+  const s = String(val).trim();
+  if (!isNaN(Number(s)) && Number(s) > 25000 && Number(s) < 60000) {
+    return new Date((Number(s) - 25569) * 86400 * 1000);
+  }
+  const parts = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (parts) {
+    const day = parseInt(parts[1], 10);
+    const month = parseInt(parts[2], 10) - 1;
+    const year = parseInt(parts[3], 10);
+    return new Date(year, month, day);
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+};
+
+export const formatUpcomingDue = (val) => {
+  if (!val || val === '—' || val === '-') return 'Upcoming';
+  const d = parseTaskDate(val);
+  if (!d) return String(val);
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const target = new Date(d);
+  target.setHours(0, 0, 0, 0);
+  const diffTime = target.getTime() - now.getTime();
+  const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
+
+  const formattedDate = target.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric'
+  });
+
+  if (diffDays === 0) return `Due Today (${formattedDate})`;
+  if (diffDays === 1) return `Due Tomorrow (${formattedDate})`;
+  if (diffDays > 1 && diffDays <= 7) return `Due in ${diffDays} days (${formattedDate})`;
+  if (diffDays < 0) return `Overdue (${formattedDate})`;
+  return `Due ${formattedDate}`;
 };
 
 /* ── Status badge colour mapping (mirrors PMDashboard tokens) ────────── */
@@ -201,6 +250,9 @@ export default function OtherWorkspaces({ onNavigateTab }) {
   const [showEscalatedModal, setShowEscalatedModal]           = useState(false);
   const [showUtilizationModal, setShowUtilizationModal]       = useState(false);
   const [showPortfolioModal, setShowPortfolioModal]           = useState(false);
+  const [showUpcomingDeadlinesModal, setShowUpcomingDeadlinesModal] = useState(false);
+  const [collapsedDeadlinesProjects, setCollapsedDeadlinesProjects] = useState({});
+  const [editingProject, setEditingProject]                   = useState(null);
 
   // Lock background scroll when any KPI modal is open
   useEffect(() => {
@@ -209,7 +261,9 @@ export default function OtherWorkspaces({ onNavigateTab }) {
       showOverdueModal ||
       showEscalatedModal ||
       showUtilizationModal ||
-      showPortfolioModal
+      showPortfolioModal ||
+      showUpcomingDeadlinesModal ||
+      Boolean(editingProject)
     );
     if (!isAnyModalOpen) return;
 
@@ -218,7 +272,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
     return () => {
       document.body.style.overflow = originalOverflow || '';
     };
-  }, [showBlockersModal, showOverdueModal, showEscalatedModal, showUtilizationModal, showPortfolioModal]);
+  }, [showBlockersModal, showOverdueModal, showEscalatedModal, showUtilizationModal, showPortfolioModal, showUpcomingDeadlinesModal, editingProject]);
 
   // View Mode: Grid (Cards) vs Table (Tabular Display)
   const [viewMode, setViewMode]                               = useState(() => {
@@ -232,6 +286,8 @@ export default function OtherWorkspaces({ onNavigateTab }) {
   const ITEMS_PER_PAGE = 8;
   const [openKebabProjectId, setOpenKebabProjectId]           = useState(null);
   const kebabContainerRef                                     = useRef(null);
+  const [openCardKebabProjectId, setOpenCardKebabProjectId]   = useState(null);
+  const cardKebabContainerRef                                 = useRef(null);
 
   useEffect(() => {
     if (!openKebabProjectId) return;
@@ -243,6 +299,17 @@ export default function OtherWorkspaces({ onNavigateTab }) {
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [openKebabProjectId]);
+
+  useEffect(() => {
+    if (!openCardKebabProjectId) return;
+    const handleClickOutside = (e) => {
+      if (cardKebabContainerRef.current && !cardKebabContainerRef.current.contains(e.target)) {
+        setOpenCardKebabProjectId(null);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [openCardKebabProjectId]);
 
   /* ── Data fetch ───────────────────────────────────────────────────── */
   const fetchProjectsAndTasks = async () => {
@@ -522,7 +589,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
     in7Days.setDate(in7Days.getDate() + 7);
     in7Days.setHours(23, 59, 59, 999);
 
-    const upcomingTasksCount = fullTasks.filter(t => {
+    const upcomingTasksList = fullTasks.filter(t => {
       if (isTaskDone(t.status || t['Status'])) return false;
 
       const targetDateVal = (t.dueDate && t.dueDate !== '—') 
@@ -538,7 +605,9 @@ export default function OtherWorkspaces({ onNavigateTab }) {
       d.setHours(0, 0, 0, 0);
 
       return d >= startOfToday && d <= in7Days;
-    }).length;
+    });
+
+    const upcomingTasksCount = upcomingTasksList.length;
 
     const upcomingProjectMilestones = (projects || []).filter(p => {
       const s = (p.status || '').toLowerCase();
@@ -550,6 +619,66 @@ export default function OtherWorkspaces({ onNavigateTab }) {
     }).length;
 
     const upcomingDeadlines = upcomingTasksCount + upcomingProjectMilestones;
+
+    // Per-project upcoming deadlines breakdown (only projects which have deadlines in upcoming 7 days)
+    const upcomingDeadlinesBreakdown = (projects || []).map(p => {
+      const pTasks = upcomingTasksList.filter(t => {
+        const pId = t.project_id ?? t.projectId;
+        return pId ? String(pId) === String(p.id) : false;
+      }).sort((a, b) => {
+        const targetA = (a.dueDate && a.dueDate !== '—') ? a.dueDate : (a.due_date || a['Completed'] || a.end_date);
+        const targetB = (b.dueDate && b.dueDate !== '—') ? b.dueDate : (b.due_date || b['Completed'] || b.end_date);
+        const dateA = parseDate(targetA);
+        const dateB = parseDate(targetB);
+        if (!dateA) return 1;
+        if (!dateB) return -1;
+        return dateA - dateB;
+      });
+
+      const s = (p.status || '').toLowerCase();
+      let hasProjectMilestone = false;
+      if (s !== 'completed' && s !== 'archived' && s !== 'inactive') {
+        const pDate = parseDate(p.deadline || p.target_date || p.due_date);
+        if (pDate) {
+          pDate.setHours(0, 0, 0, 0);
+          hasProjectMilestone = pDate >= startOfToday && pDate <= in7Days;
+        }
+      }
+
+      return {
+        id: p.id,
+        title: p.title || p.name || 'Untitled Project',
+        category: p.category,
+        status: p.status,
+        hasProjectMilestone,
+        projectDeadline: p.deadline || p.target_date || p.due_date,
+        upcomingCount: pTasks.length + (hasProjectMilestone ? 1 : 0),
+        upcomingTasksCount: pTasks.length,
+        upcomingTasks: pTasks
+      };
+    })
+    .filter(p => p.upcomingCount > 0)
+    .sort((a, b) => b.upcomingCount - a.upcomingCount);
+
+    const knownProjectIds = new Set((projects || []).map(p => String(p.id)));
+    const orphanUpcomingTasks = upcomingTasksList.filter(t => {
+      const pId = t.project_id ?? t.projectId;
+      return !pId || !knownProjectIds.has(String(pId));
+    });
+
+    if (orphanUpcomingTasks.length > 0) {
+      upcomingDeadlinesBreakdown.push({
+        id: 'unassigned-workspace',
+        title: 'Other Workspace Deliverables',
+        category: 'General',
+        status: 'Active',
+        hasProjectMilestone: false,
+        projectDeadline: null,
+        upcomingCount: orphanUpcomingTasks.length,
+        upcomingTasksCount: orphanUpcomingTasks.length,
+        upcomingTasks: orphanUpcomingTasks
+      });
+    }
 
     // ── 4b. Per-project completion breakdown (all projects under the PM) ──
     const projectCompletionBreakdown = (projects || []).map(p => {
@@ -616,7 +745,8 @@ export default function OtherWorkspaces({ onNavigateTab }) {
       projectCompletionBreakdown,
       totalActiveTasks,
       completedActiveTasks,
-      upcomingDeadlines
+      upcomingDeadlines,
+      upcomingDeadlinesBreakdown
     };
   }, [allTasks, projects]);
 
@@ -970,16 +1100,22 @@ export default function OtherWorkspaces({ onNavigateTab }) {
         </div>
 
         {/* 2. Upcoming Deadlines (Next 7 Days) */}
-        <div className="bg-white dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-800/60 shadow-sm transition-colors">
+        <div
+          onClick={() => setShowUpcomingDeadlinesModal(true)}
+          className="bg-white dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-xl p-5 hover:bg-slate-50 dark:hover:bg-slate-800/60 shadow-sm transition-all cursor-pointer group hover:border-amber-500/40"
+          title="Click to view projects and tasks with upcoming deadlines (next 7 days)"
+        >
           <div className="flex justify-between items-start">
             <div>
-              <p className="text-slate-500 dark:text-slate-400 text-sm font-medium mb-1">Upcoming Deadlines (Next 7 Days)</p>
+              <p className="text-slate-500 dark:text-slate-400 text-sm font-medium mb-1 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">
+                Upcoming Deadlines (Next 7 Days)
+              </p>
               <div className="flex items-baseline gap-2">
                 <h3 className="text-3xl font-bold text-slate-900 dark:text-white tracking-tight">{globalKpis.upcomingDeadlines}</h3>
                 <span className="text-xs text-slate-400 dark:text-slate-500 font-medium">scheduled deliverables</span>
               </div>
             </div>
-            <div className="p-2 bg-slate-100 dark:bg-slate-800 text-amber-500 dark:text-amber-400 border border-slate-200 dark:border-slate-700/60 rounded-lg">
+            <div className="p-2 bg-slate-100 dark:bg-slate-800 text-amber-500 dark:text-amber-400 border border-slate-200 dark:border-slate-700/60 rounded-lg group-hover:scale-105 transition-transform">
               <CalendarClock size={20} />
             </div>
           </div>
@@ -1283,9 +1419,22 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                                 <span>Workspace</span>
                               </button>
 
+                              {/* 3. Edit */}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenKebabProjectId(null);
+                                  setEditingProject(proj);
+                                }}
+                                className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
+                              >
+                                <Edit2 className="w-3.5 h-3.5 text-slate-400" />
+                                <span>Edit</span>
+                              </button>
+
                               <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-                              {/* 3. Delete */}
+                              {/* 4. Delete */}
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -1349,7 +1498,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
             {filteredProjects.map(proj => (
               <div
                 key={proj.id}
-                className="jira-card px-4 py-5 2xl:p-5 flex flex-col justify-between group transition-all overflow-hidden"
+                className="jira-card px-4 py-5 2xl:p-5 flex flex-col justify-between group transition-all relative"
                 style={{ background: 'var(--table-th-bg)' }}
               >
                 {/* Card body */}
@@ -1392,24 +1541,11 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                 </div>
 
                 {/* Quick-action footer */}
-                <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/10 flex flex-wrap items-center gap-1.5 sm:gap-2">
-                  {/* 💬 Chat */}
-                  <button
-                    onClick={() => {
-                      setSelectedChatProjectId(proj.id);
-                      setShowChatModal(true);
-                    }}
-                    className="btn-secondary flex-1 min-w-[56px] justify-center text-xs px-2 py-1.5 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors duration-200"
-                    title="Open Team Chat & Meeting Scheduler"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5 flex-shrink-0" />
-                    <span className="truncate">Chat</span>
-                  </button>
-
+                <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/10 flex items-center gap-2">
                   {/* 📋 Daily Logs */}
                   <button
                     onClick={() => onNavigateTab && onNavigateTab('pm_daily_logs', proj.id)}
-                    className="btn-secondary flex-1 min-w-[78px] justify-center text-xs px-1.5 py-1.5 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors duration-200"
+                    className="btn-secondary flex-1 justify-center text-xs px-2.5 py-1.5 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors duration-200"
                     title="Open Daily Logs for this Project"
                   >
                     <FileText className="w-3.5 h-3.5 text-yellow-500 flex-shrink-0" />
@@ -1419,8 +1555,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                   {/* Workspace → */}
                   <button
                     onClick={() => onNavigateTab && onNavigateTab('dashboard', proj.id, 'workspace')}
-                    className="btn-primary flex-1 min-w-[94px] justify-center text-xs !px-2 !py-1.5"
-                    style={{ paddingLeft: '8px', paddingRight: '8px' }}
+                    className="btn-primary flex-1 justify-center text-xs !px-2.5 !py-1.5"
                     title="Open Workspace for this Project"
                   >
                     <Layout className="w-3.5 h-3.5 flex-shrink-0" />
@@ -1428,23 +1563,79 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                     <ArrowRight className="w-3 h-3 flex-shrink-0" />
                   </button>
 
-                  {/* 🗑 Delete */}
-                  <button
-                    onClick={async () => {
-                      if (window.confirm(`Delete "${proj.title}"? This cannot be undone.`)) {
-                        try {
-                          await api.projects.delete(proj.id);
-                          fetchProjectsAndTasks();
-                        } catch (err) {
-                          alert(err.message || 'Failed to delete project');
-                        }
-                      }
-                    }}
-                    className="btn-secondary text-slate-400 hover:text-rose-500 hover:border-rose-500/30 hover:bg-rose-500/10 justify-center text-xs p-1.5 flex-shrink-0"
-                    title="Delete Project"
+                  {/* Kebab / Action Menu */}
+                  <div
+                    className="relative inline-block text-left flex-shrink-0"
+                    ref={openCardKebabProjectId === proj.id ? cardKebabContainerRef : null}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenCardKebabProjectId(prev => prev === proj.id ? null : proj.id);
+                      }}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700/70 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      title="Actions"
+                      aria-label={`Actions for ${proj.title}`}
+                    >
+                      <MoreVertical className="w-4 h-4" />
+                    </button>
+
+                    {openCardKebabProjectId === proj.id && (
+                      <div
+                        className="absolute right-0 bottom-full mb-1.5 w-36 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl py-1 text-xs z-50 animate-fade-in"
+                      >
+                        {/* 1. Chat */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenCardKebabProjectId(null);
+                            setSelectedChatProjectId(proj.id);
+                            setShowChatModal(true);
+                          }}
+                          className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
+                        >
+                          <MessageSquare className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Chat</span>
+                        </button>
+
+                        {/* 2. Edit */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpenCardKebabProjectId(null);
+                            setEditingProject(proj);
+                          }}
+                          className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
+                        >
+                          <Edit2 className="w-3.5 h-3.5 text-slate-400" />
+                          <span>Edit</span>
+                        </button>
+
+                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                        {/* 3. Delete */}
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setOpenCardKebabProjectId(null);
+                            if (window.confirm(`Delete "${proj.title}"? This cannot be undone.`)) {
+                              try {
+                                await api.projects.delete(proj.id);
+                                fetchProjectsAndTasks();
+                              } catch (err) {
+                                alert(err.message || 'Failed to delete project');
+                              }
+                            }
+                          }}
+                          className="w-full text-left px-3 py-2 flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer font-medium"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                          <span>Delete</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             ))}
@@ -1453,6 +1644,14 @@ export default function OtherWorkspaces({ onNavigateTab }) {
       </div>
 
       {/* ── Modals ──────────────────────────────────────────────────── */}
+      {editingProject && (
+        <EditProjectModal
+          project={editingProject}
+          onClose={() => setEditingProject(null)}
+          onSuccess={fetchProjectsAndTasks}
+        />
+      )}
+
       {showNewProjectModal && (
         <NewProjectModal
           onClose={() => setShowNewProjectModal(false)}
@@ -2162,6 +2361,243 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
                       There are currently no projects provisioned under your workspace.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── Upcoming Deadlines (Next 7 Days) Modal ─────────────────── */}
+      {showUpcomingDeadlinesModal && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-md animate-fade-in"
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999 }}
+          onClick={(e) => { if (e.target === e.currentTarget) setShowUpcomingDeadlinesModal(false); }}
+        >
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg max-w-2xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            {/* Header */}
+            <div className="flex items-center justify-between p-5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/30">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-500 dark:text-amber-400 border border-amber-500/20">
+                  <CalendarClock className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>Upcoming Deadlines (Next 7 Days)</span>
+                    <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                      {globalKpis.upcomingDeadlines}
+                    </span>
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    Projects and deliverables with scheduled deadlines within the upcoming 7 days
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {globalKpis.upcomingDeadlinesBreakdown && globalKpis.upcomingDeadlinesBreakdown.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const allCollapsed = globalKpis.upcomingDeadlinesBreakdown.every(p => collapsedDeadlinesProjects[p.id]);
+                      if (allCollapsed) {
+                        setCollapsedDeadlinesProjects({});
+                      } else {
+                        const next = {};
+                        globalKpis.upcomingDeadlinesBreakdown.forEach(p => { next[p.id] = true; });
+                        setCollapsedDeadlinesProjects(next);
+                      }
+                    }}
+                    className="text-xs px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700/60 font-medium transition-colors"
+                  >
+                    {globalKpis.upcomingDeadlinesBreakdown.every(p => collapsedDeadlinesProjects[p.id]) ? 'Expand All' : 'Collapse All'}
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowUpcomingDeadlinesModal(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  title="Close modal"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Content List */}
+            <div className="p-5 overflow-y-auto space-y-4 max-h-[65vh]">
+              {globalKpis.upcomingDeadlinesBreakdown && globalKpis.upcomingDeadlinesBreakdown.length > 0 ? (
+                globalKpis.upcomingDeadlinesBreakdown.map((p) => {
+                  const isCollapsed = Boolean(collapsedDeadlinesProjects[p.id]);
+
+                  return (
+                    <div
+                      key={p.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-800/40 hover:border-amber-500/30 transition-all overflow-hidden"
+                    >
+                      {/* Project Header Row - Collapsible toggle */}
+                      <div
+                        onClick={() => {
+                          setCollapsedDeadlinesProjects(prev => ({
+                            ...prev,
+                            [p.id]: !prev[p.id]
+                          }));
+                        }}
+                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/80 dark:hover:bg-slate-800/60 select-none transition-colors"
+                        title={isCollapsed ? "Click to expand task list" : "Click to collapse task list"}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className="p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0 transition-transform duration-200"
+                          >
+                            {isCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                          </span>
+                          <div className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700/60 shrink-0">
+                            <FolderGit2 className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <h4 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                                {p.title}
+                              </h4>
+                              <CategoryBadge category={p.category} />
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                              Status: <span className="capitalize">{p.status || 'Active'}</span>
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Right side: count badge + Workspace button */}
+                        <div className="flex items-center gap-2.5 shrink-0 self-end sm:self-center">
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/25">
+                            <CalendarClock className="w-3.5 h-3.5" />
+                            <span>
+                              {p.upcomingCount} {p.upcomingCount === 1 ? 'Upcoming Deadline' : 'Upcoming Deadlines'}
+                            </span>
+                          </span>
+
+                          {p.id !== 'unassigned-workspace' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setShowUpcomingDeadlinesModal(false);
+                                if (onNavigateTab) {
+                                  onNavigateTab('dashboard', p.id, 'workspace');
+                                }
+                              }}
+                              className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 font-semibold whitespace-nowrap"
+                              title={`Navigate to ${p.title} Workspace`}
+                            >
+                              <Layout className="w-3.5 h-3.5" />
+                              <span>Workspace</span>
+                              <ArrowRight className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Collapsible Task List */}
+                      {!isCollapsed && (
+                        <div className="px-4 pb-4 pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-2.5 bg-slate-50/30 dark:bg-slate-900/20">
+                          {p.hasProjectMilestone && (
+                            <div className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/25">
+                              <div className="flex items-center gap-2 truncate">
+                                <span className="p-1 rounded bg-amber-500/20 text-amber-600 dark:text-amber-400">
+                                  <Calendar className="w-3.5 h-3.5" />
+                                </span>
+                                <span className="font-semibold text-slate-900 dark:text-white">
+                                  Project Target Milestone
+                                </span>
+                              </div>
+                              <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                                <CalendarClock className="w-3 h-3" />
+                                <span>{formatUpcomingDue(p.projectDeadline)}</span>
+                              </span>
+                            </div>
+                          )}
+
+                          {p.upcomingTasks && p.upcomingTasks.length > 0 ? (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between pt-1">
+                                <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                                  Upcoming Deliverable Tasks ({p.upcomingTasks.length}):
+                                </p>
+                                <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  Due Next 7 Days
+                                </span>
+                              </div>
+
+                              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                                {p.upcomingTasks.map((t, idx) => {
+                                  const taskKey = t.key || t.task_key || (t.id ? `#${t.id}` : `#${idx + 1}`);
+                                  const taskTitle = t.title || t['Issue / Task / Enhancement'] || t.task || t.taskName || t.description || 'Untitled Task';
+                                  const taskDue = (t.dueDate && t.dueDate !== '—') ? t.dueDate : (t.due_date || t['Completed'] || t.end_date);
+                                  const taskPriority = t.priority || t['Priority'] || 'Medium';
+                                  const taskAssignee = t.assignee || t.assignedTo || t.assigned_to || t['Assignee'] || t.owner;
+
+                                  return (
+                                    <div
+                                      key={t.id || idx}
+                                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs p-2.5 rounded-lg bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 hover:border-amber-500/30 transition-colors"
+                                    >
+                                      <div className="flex items-center gap-2 truncate min-w-0 pr-2">
+                                        <span className="font-mono text-[10px] text-slate-400 shrink-0 font-medium">
+                                          {taskKey}
+                                        </span>
+                                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate" title={taskTitle}>
+                                          {taskTitle}
+                                        </span>
+                                      </div>
+
+                                      <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto flex-wrap">
+                                        {taskAssignee && (
+                                          <span
+                                            className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700/60"
+                                            title={`Assignee: ${taskAssignee}`}
+                                          >
+                                            <User className="w-3 h-3 text-slate-400" />
+                                            <span className="max-w-[100px] truncate">{taskAssignee}</span>
+                                          </span>
+                                        )}
+                                        <PriorityBadge priority={taskPriority} />
+                                        <span className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20">
+                                          <CalendarClock className="w-3 h-3" />
+                                          <span>{formatUpcomingDue(taskDue)}</span>
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          ) : (
+                            !p.hasProjectMilestone && (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 italic py-1">
+                                No upcoming deadline tasks found for this project.
+                              </p>
+                            )
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="text-center py-10 space-y-3">
+                  <div className="w-12 h-12 rounded-full bg-emerald-500/10 text-emerald-500 mx-auto flex items-center justify-center">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      No Deadlines in the Next 7 Days
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
+                      All project deliverables are either completed or scheduled beyond the upcoming 7-day window.
                     </p>
                   </div>
                 </div>
