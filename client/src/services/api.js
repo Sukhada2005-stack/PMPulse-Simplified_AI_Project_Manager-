@@ -27,11 +27,11 @@ async function request(endpoint, options = {}) {
     
     if (res.status === 401) {
       localStorage.removeItem('pulsepm_token');
-      if (!options.skipSessionExpired && endpoint !== '/auth/me' && endpoint !== '/auth/login') {
+      if (!options.skipSessionExpired && endpoint !== '/auth/me' && endpoint !== '/auth/login' && endpoint !== '/auth/set-permanent-password') {
         window.dispatchEvent(new CustomEvent('session_expired'));
       }
-      // Throw a specific error to allow components to silently fail
-      throw new Error('session_expired');
+      // Throw error with server error message or session_expired
+      throw new Error(data.error || 'session_expired');
     }
 
     if (!res.ok) {
@@ -48,7 +48,7 @@ export const api = {
   auth: {
     login: (email, password) => request('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email: String(email).trim().toLowerCase(), password })
     }),
     getMe: () => request('/auth/me', { skipSessionExpired: true }),
     getUsers: () => request('/auth/users'),
@@ -58,7 +58,7 @@ export const api = {
     }),
     setPermanentPassword: (email, initialPassword, newPassword) => request('/auth/set-permanent-password', {
       method: 'POST',
-      body: JSON.stringify({ email, initial_password: initialPassword, new_password: newPassword })
+      body: JSON.stringify({ email: String(email).trim().toLowerCase(), initial_password: initialPassword, new_password: newPassword })
     })
   },
   profile: {

@@ -8,7 +8,8 @@ export const createPM = (req, res) => {
             return res.status(400).json({ error: 'Full name, email, and password are required' });
         }
 
-        const existing = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email);
+        const cleanEmail = String(email).trim().toLowerCase();
+        const existing = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
         if (existing) {
             return res.status(409).json({ error: 'A user with this email already exists' });
         }
@@ -19,7 +20,7 @@ export const createPM = (req, res) => {
             INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, is_first_login)
             VALUES (?, ?, ?, 'Project Manager', 'pm', 'active', 1)
         `);
-        const result = stmt.run(email, password_hash, full_name.trim());
+        const result = stmt.run(cleanEmail, password_hash, full_name.trim());
         const newPMId = result.lastInsertRowid;
 
         // Initialize personal profile with PM's full_name pre-filled and all other fields empty
@@ -81,7 +82,8 @@ export const updatePM = (req, res) => {
         if (pm.user_type !== 'pm') return res.status(400).json({ error: 'User is not a Project Manager' });
 
         if (email) {
-            const existing = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE AND id != ?').get(email, id);
+            const cleanEmail = String(email).trim().toLowerCase();
+            const existing = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND id != ?').get(cleanEmail, id);
             if (existing) {
                 return res.status(409).json({ error: 'A user with this email already exists' });
             }

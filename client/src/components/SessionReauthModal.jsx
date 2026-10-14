@@ -57,20 +57,23 @@ export default function SessionReauthModal() {
     setAuthenticating(true);
     setAuthError('');
     
+    const cleanEmail = email ? email.trim().toLowerCase() : '';
+
     try {
       const response = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ email: cleanEmail, password })
       });
       const data = await response.json();
 
       if (!response.ok) {
-        // OVERRIDE generic errors with specific credential feedback
-        if (response.status === 401 || response.status === 400 || data.error === 'session_expired') {
+        if (response.status === 401) {
           setAuthError("Invalid email or password!");
+        } else if (response.status === 400) {
+          setAuthError(data.error || data.message || "Email and password are required.");
         } else {
-          setAuthError(data.message || data.error || "An error occurred during login. Please try again.");
+          setAuthError(data.error || data.message || "An error occurred during re-authentication.");
         }
         return; // Stop execution
       }
@@ -79,7 +82,11 @@ export default function SessionReauthModal() {
       setIsOpen(false);
     } catch (err) {
       console.error("Login request failed:", err);
-      setAuthError("Invalid email or password!"); // Fallback for network-level rejections during auth
+      if (err.message === 'Failed to fetch') {
+        setAuthError("Unable to connect to the server. Please check your network connection.");
+      } else {
+        setAuthError(err.message || "Invalid email or password!");
+      }
     } finally {
       setAuthenticating(false);
     }

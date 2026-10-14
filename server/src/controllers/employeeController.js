@@ -9,7 +9,8 @@ export const createEmployee = (req, res) => {
             return res.status(400).json({ error: 'Full name, email, role title, and initial password are required' });
         }
 
-        const existing = db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email);
+        const cleanEmail = String(email).trim().toLowerCase();
+        const existing = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
         if (existing) {
             return res.status(409).json({ error: 'An employee with this email already exists' });
         }
@@ -21,10 +22,10 @@ export const createEmployee = (req, res) => {
             : 'Full Time Contributor';
 
         const stmt = db.prepare(`
-            INSERT INTO users (email, password_hash, full_name, role_title, employment_type, user_type, status, avatar_url, manager_id)
-            VALUES (?, ?, ?, ?, ?, 'employee', 'active', ?, ?)
+            INSERT INTO users (email, password_hash, full_name, role_title, employment_type, user_type, status, avatar_url, manager_id, is_first_login)
+            VALUES (?, ?, ?, ?, ?, 'employee', 'active', ?, ?, 0)
         `);
-        const result = stmt.run(email, password_hash, full_name.trim(), role_title.trim(), empType, avatar, req.user.id);
+        const result = stmt.run(cleanEmail, password_hash, full_name.trim(), role_title.trim(), empType, avatar, req.user.id);
         const newEmployeeId = result.lastInsertRowid;
 
         // Initialize personal profile with Contributor's full_name and role_title pre-filled, and all other fields empty
