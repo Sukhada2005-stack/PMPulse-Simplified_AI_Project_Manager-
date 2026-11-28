@@ -1,11 +1,17 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
 import apiRouter from './routes/api.js';
 import db from './db/database.js';
 import { seedDatabase } from './db/seed.js';
 
 dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -41,6 +47,20 @@ const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
 if (userCount === 0) {
     console.log('Database empty. Running seed...');
     seedDatabase();
+}
+
+// Serve compiled React static files from client/dist if present
+const distPath = path.resolve(__dirname, '../../client/dist');
+if (fs.existsSync(distPath)) {
+    app.use(express.static(distPath));
+
+    // Wildcard fallback for client-side React SPA routing
+    app.get('*', (req, res, next) => {
+        if (req.path.startsWith('/api') || req.path === '/health') {
+            return next();
+        }
+        res.sendFile(path.resolve(distPath, 'index.html'));
+    });
 }
 
 app.listen(PORT, () => {

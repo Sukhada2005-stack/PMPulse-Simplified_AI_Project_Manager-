@@ -1,22 +1,24 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import Sidebar from './components/Sidebar';
-import PMDashboard from './components/PMDashboard';
-import CalendarMatrix from './components/CalendarMatrix';
-import WorkforceDirectory from './components/WorkforceDirectory';
-import Employee360View from './components/Employee360View';
-import AISummaryHub from './components/AISummaryHub';
-import EmployeeDashboard from './components/EmployeeDashboard';
-import EmployeeDailyLogs from './components/EmployeeDailyLogs';
-import SuperuserDashboard from './components/SuperuserDashboard';
 import LandingPage from './components/LandingPage';
 import SetPassword from './components/SetPassword';
 import SessionReauthModal from './components/SessionReauthModal';
-import OtherWorkspaces from './components/OtherWorkspaces';
-import PersonalProfile from './components/PersonalProfile';
 import { Loader2, Sun, Moon, LogOut, Search } from 'lucide-react';
 import { api } from './services/api';
+
+// Lazy-loaded dashboard components for fast initial load and code splitting
+const PMDashboard = lazy(() => import('./components/PMDashboard'));
+const CalendarMatrix = lazy(() => import('./components/CalendarMatrix'));
+const WorkforceDirectory = lazy(() => import('./components/WorkforceDirectory'));
+const Employee360View = lazy(() => import('./components/Employee360View'));
+const AISummaryHub = lazy(() => import('./components/AISummaryHub'));
+const EmployeeDashboard = lazy(() => import('./components/EmployeeDashboard'));
+const EmployeeDailyLogs = lazy(() => import('./components/EmployeeDailyLogs'));
+const SuperuserDashboard = lazy(() => import('./components/SuperuserDashboard'));
+const OtherWorkspaces = lazy(() => import('./components/OtherWorkspaces'));
+const PersonalProfile = lazy(() => import('./components/PersonalProfile'));
 
 function MainApp() {
   const { user, isPM, loading, logout, sessionExpired } = useAuth();
@@ -375,101 +377,108 @@ function MainApp() {
           className="flex-1 p-6"
           style={{ minWidth: 0 }}
         >
-          {/* Personal Profile View (accessible to PM, Superuser, and Contributor) */}
-          {activeTab === 'personal_profile' && (
-            <PersonalProfile
-              user={user}
-              onBack={() => {
-                if (previousTab && previousTab !== 'personal_profile') {
-                  setActiveTab(previousTab);
-                } else if (user?.user_type === 'superuser') {
-                  setActiveTab('superuser_hub');
-                } else if (isPM) {
-                  setActiveTab('other_workspaces');
-                } else {
-                  setActiveTab('employee_dash');
-                }
-              }}
-            />
-          )}
+          <Suspense fallback={
+            <div className="flex flex-col items-center justify-center min-h-[360px] w-full py-20">
+              <Loader2 className="w-8 h-8 animate-spin mb-3" style={{ color: 'var(--accent-gold, #eeb20d)' }} />
+              <span className="text-sm font-semibold" style={{ color: 'var(--color-text-3)' }}>Loading module…</span>
+            </div>
+          }>
+            {/* Personal Profile View (accessible to PM, Superuser, and Contributor) */}
+            {activeTab === 'personal_profile' && (
+              <PersonalProfile
+                user={user}
+                onBack={() => {
+                  if (previousTab && previousTab !== 'personal_profile') {
+                    setActiveTab(previousTab);
+                  } else if (user?.user_type === 'superuser') {
+                    setActiveTab('superuser_hub');
+                  } else if (isPM) {
+                    setActiveTab('other_workspaces');
+                  } else {
+                    setActiveTab('employee_dash');
+                  }
+                }}
+              />
+            )}
 
-          {/* PM Views */}
-          {isPM && activeTab !== 'personal_profile' && (
-            <>
-              {activeTab === 'dashboard' && (
-                <PMDashboard
-                  onNavigateTab={handleNavigateTab}
-                  onSelectEmployee360={handleSelectEmployee360}
-                  selectedWorkspace={selectedWorkspace}
-                  initialSidebarView={initialDashboardView}
-                />
-              )}
-
-              {activeTab === 'other_workspaces' && (
-                <OtherWorkspaces
-                  onNavigateTab={handleNavigateTab}
-                />
-              )}
-
-              {activeTab === 'pm_daily_logs' && (
-                <EmployeeDailyLogs selectedWorkspace={selectedWorkspace} />
-              )}
-
-              {activeTab === 'calendar_matrix' && (
-                <CalendarMatrix
-                  selectedProjectId={selectedProjectId || selectedWorkspace?.id}
-                  onSelectProject={(id) => {
-                    setSelectedProjectId(id);
-                    if (id && id !== 'fleet') {
-                      const ws = workspaces.find(w => String(w.id) === String(id));
-                      if (ws) setSelectedWorkspace(ws);
-                    }
-                  }}
-                  onNavigateTab={handleNavigateTab}
-                  onOpenAISummary={() => setActiveTab('ai_summary')}
-                />
-              )}
-
-              {activeTab === 'workforce' && (
-                <WorkforceDirectory
-                  onSelectEmployee360={handleSelectEmployee360}
-                />
-              )}
-
-              {activeTab === 'employee_360' && (
-                <Employee360View
-                  employeeId={selected360EmployeeId}
-                  onBack={() => setActiveTab('workforce')}
-                />
-              )}
-
-              {activeTab === 'ai_summary' && (
-                <div className="space-y-4 animate-fade-up">
-                  <div>
-                    <h1 className="text-2xl font-bold" style={{ color: 'var(--color-text-1)' }}>
-                      AI Executive Summary Hub
-                    </h1>
-                  </div>
-                  <AISummaryHub
+            {/* PM Views */}
+            {isPM && activeTab !== 'personal_profile' && (
+              <>
+                {activeTab === 'dashboard' && (
+                  <PMDashboard
+                    onNavigateTab={handleNavigateTab}
+                    onSelectEmployee360={handleSelectEmployee360}
                     selectedWorkspace={selectedWorkspace}
-                    activeDimension={selectedAiDimension}
-                    onDimensionChange={setSelectedAiDimension}
+                    initialSidebarView={initialDashboardView}
                   />
-                </div>
-              )}
-            </>
-          )}
+                )}
 
-          {/* Superuser View */}
-          {user?.user_type === 'superuser' && activeTab !== 'personal_profile' && <SuperuserDashboard />}
+                {activeTab === 'other_workspaces' && (
+                  <OtherWorkspaces
+                    onNavigateTab={handleNavigateTab}
+                  />
+                )}
 
-          {/* Employee View */}
-          {!isPM && user?.user_type !== 'superuser' && activeTab !== 'personal_profile' && (
-            <>
-              {activeTab === 'employee_dash' && <EmployeeDashboard selectedWorkspace={selectedWorkspace} />}
-              {activeTab === 'employee_daily_logs' && <EmployeeDailyLogs selectedWorkspace={selectedWorkspace} />}
-            </>
-          )}
+                {activeTab === 'pm_daily_logs' && (
+                  <EmployeeDailyLogs selectedWorkspace={selectedWorkspace} />
+                )}
+
+                {activeTab === 'calendar_matrix' && (
+                  <CalendarMatrix
+                    selectedProjectId={selectedProjectId || selectedWorkspace?.id}
+                    onSelectProject={(id) => {
+                      setSelectedProjectId(id);
+                      if (id && id !== 'fleet') {
+                        const ws = workspaces.find(w => String(w.id) === String(id));
+                        if (ws) setSelectedWorkspace(ws);
+                      }
+                    }}
+                    onNavigateTab={handleNavigateTab}
+                    onOpenAISummary={() => setActiveTab('ai_summary')}
+                  />
+                )}
+
+                {activeTab === 'workforce' && (
+                  <WorkforceDirectory
+                    onSelectEmployee360={handleSelectEmployee360}
+                  />
+                )}
+
+                {activeTab === 'employee_360' && (
+                  <Employee360View
+                    employeeId={selected360EmployeeId}
+                    onBack={() => setActiveTab('workforce')}
+                  />
+                )}
+
+                {activeTab === 'ai_summary' && (
+                  <div className="space-y-4 animate-fade-up">
+                    <div>
+                      <h1 className="text-2xl font-bold" style={{ color: 'var(--color-text-1)' }}>
+                        AI Executive Summary Hub
+                      </h1>
+                    </div>
+                    <AISummaryHub
+                      selectedWorkspace={selectedWorkspace}
+                      activeDimension={selectedAiDimension}
+                      onDimensionChange={setSelectedAiDimension}
+                    />
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Superuser View */}
+            {user?.user_type === 'superuser' && activeTab !== 'personal_profile' && <SuperuserDashboard />}
+
+            {/* Employee View */}
+            {!isPM && user?.user_type !== 'superuser' && activeTab !== 'personal_profile' && (
+              <>
+                {activeTab === 'employee_dash' && <EmployeeDashboard selectedWorkspace={selectedWorkspace} />}
+                {activeTab === 'employee_daily_logs' && <EmployeeDailyLogs selectedWorkspace={selectedWorkspace} />}
+              </>
+            )}
+          </Suspense>
         </main>
 
         {/* Footer */}
