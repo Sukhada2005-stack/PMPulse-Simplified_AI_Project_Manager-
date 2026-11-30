@@ -23,49 +23,96 @@ import {
 } from 'lucide-react';
 import LogDetailModal from './LogDetailModal';
 
-export default function Employee360View({ employeeId, onBack }) {
+export default function Employee360View({ employeeId, onSelectEmployee, onBack }) {
+  const parsedPropId = employeeId !== null && employeeId !== undefined && employeeId !== ''
+    ? parseInt(employeeId, 10)
+    : null;
+  const normalizedPropId = Number.isNaN(parsedPropId) ? null : parsedPropId;
+
   const [employees, setEmployees] = useState([]);
-  const [selectedId, setSelectedId] = useState(employeeId || null);
+  const [directoryLoaded, setDirectoryLoaded] = useState(false);
+  const [selectedId, setSelectedId] = useState(normalizedPropId);
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [retryNonce, setRetryNonce] = useState(0);
   const [searchKeyword, setSearchKeyword] = useState('');
   const [selectedLogForDetail, setSelectedLogForDetail] = useState(null);
 
-  // Load complete employee directory from Workforce
+  // Load complete employee directory from Workforce once on mount
   useEffect(() => {
+    let cancelled = false;
     async function loadDirectory() {
       try {
         const res = await api.employees.getAll();
+        if (cancelled) return;
         const emps = res.employees || [];
         setEmployees(emps);
-        if (!selectedId && emps.length > 0) {
-          setSelectedId(emps[0].id);
-        } else if (employeeId) {
-          setSelectedId(employeeId);
+        setDirectoryLoaded(true);
+
+        if (emps.length === 0) {
+          setSelectedId(null);
+          setAnalytics(null);
+          setLoading(false);
+          return;
+        }
+
+        const hasMatch = normalizedPropId !== null && emps.some(e => e.id === normalizedPropId);
+        if (hasMatch) {
+          setSelectedId(normalizedPropId);
+        } else {
+          const fallbackId = emps[0].id;
+          setSelectedId(fallbackId);
+          onSelectEmployee?.(fallbackId);
         }
       } catch (err) {
+        if (cancelled) return;
         console.error('Failed to load employee directory:', err);
+        setError(err.message || 'Failed to load workforce directory');
+        setDirectoryLoaded(true);
+        setLoading(false);
       }
     }
     loadDirectory();
-  }, [employeeId]);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Sync external employeeId prop changes (e.g., browser Back/Forward) once directory is loaded
+  useEffect(() => {
+    if (!directoryLoaded || employees.length === 0) return;
+    if (normalizedPropId !== null && employees.some(e => e.id === normalizedPropId) && normalizedPropId !== selectedId) {
+      setSelectedId(normalizedPropId);
+    }
+  }, [normalizedPropId, directoryLoaded, employees]);
 
   // Fetch 360 analytics when selected employee changes
   useEffect(() => {
     if (!selectedId) return;
+    let cancelled = false;
     async function fetch360() {
       setLoading(true);
+      setError(null);
       try {
         const data = await api.employees.getAnalytics(selectedId);
+        if (cancelled) return;
         setAnalytics(data);
       } catch (err) {
+        if (cancelled) return;
         console.error('Failed to fetch 360 analytics:', err);
+        setError(err.message || 'Failed to load 360° analytics');
       } finally {
-        setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     }
     fetch360();
-  }, [selectedId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, retryNonce]);
 
   const handlePrintDossier = () => {
     window.print();
@@ -115,7 +162,14 @@ export default function Employee360View({ employeeId, onBack }) {
           <div className="flex items-center gap-2" style={{ minWidth: '240px' }}>
             <select
               value={selectedId || ''}
-              onChange={(e) => setSelectedId(parseInt(e.target.value, 10))}
+              disabled={employees.length === 0}
+              onChange={(e) => {
+                const nextId = parseInt(e.target.value, 10);
+                if (!Number.isNaN(nextId)) {
+                  setSelectedId(nextId);
+                  onSelectEmployee?.(nextId);
+                }
+              }}
               className="jira-select"
             >
               {employees.map(e => (
@@ -128,7 +182,8 @@ export default function Employee360View({ employeeId, onBack }) {
 
           <button
             onClick={handlePrintDossier}
-            className="btn-secondary hover:bg-slate-100 dark:hover:bg-[#2a2824] border border-slate-300 dark:border-[#4a4539] text-slate-700 dark:text-[#c5c4c1] font-medium"
+            disabled={!analytics || !emp}
+            className="btn-secondary hover:bg-slate-100 dark:hover:bg-[#2a2824] border border-slate-300 dark:border-[#4a4539] text-slate-700 dark:text-[#c5c4c1] font-medium disabled:opacity-50"
             title="Export 1-Click Executive PDF Dossier"
           >
             <Printer className="w-4 h-4 text-[var(--acube-gold)]" />
@@ -137,7 +192,38 @@ export default function Employee360View({ employeeId, onBack }) {
         </div>
       </div>
 
-      {loading || !analytics || !emp ? (
+      {directoryLoaded && employees.length === 0 && !error ? (
+        <div className="py-20 px-6 text-center jira-card space-y-3" style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}>
+          <User className="w-10 h-10 text-slate-400 mx-auto" />
+          <p className="text-base font-bold" style={{ color: 'var(--color-text-1)' }}>No Contributors Found</p>
+          <p className="text-xs text-slate-500 dark:text-gray-400 max-w-md mx-auto">
+            Onboard at least one contributor in your Workforce Directory to inspect their 360° analytics dossier.
+          </p>
+          {onBack && (
+            <button onClick={onBack} className="btn-secondary mx-auto mt-2">
+              <ArrowLeft className="w-4 h-4" />
+              <span>Go to Workforce Directory</span>
+            </button>
+          )}
+        </div>
+      ) : error ? (
+        <div className="py-20 px-6 text-center jira-card space-y-3" style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}>
+          <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
+          <p className="text-base font-bold" style={{ color: 'var(--color-text-1)' }}>Unable to Load 360° Analytics</p>
+          <p className="text-xs text-slate-500 dark:text-gray-400 max-w-md mx-auto">{error}</p>
+          <div className="flex items-center justify-center gap-3 pt-2">
+            <button onClick={() => setRetryNonce(n => n + 1)} className="btn-primary">
+              <span>Retry</span>
+            </button>
+            {onBack && (
+              <button onClick={onBack} className="btn-secondary">
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : loading || !analytics || !emp ? (
         <div className="py-24 text-center jira-card" style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}>
           <Sparkles className="w-8 h-8 animate-spin text-[var(--acube-gold)] mx-auto mb-2" />
           <p className="text-sm font-semibold" style={{ color: 'var(--color-text-1)' }}>Synthesizing 4-Module 360° Intelligence Dossier...</p>

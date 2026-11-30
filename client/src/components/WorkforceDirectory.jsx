@@ -96,11 +96,11 @@ const EditContributorModal = ({ data, onClose }) => {
   );
 };
 
-export default function WorkforceDirectory({ onSelectEmployee360 }) {
+export default function WorkforceDirectory({ onSelectEmployee360, persistedState, onPersistState }) {
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
-  const [activeKpiFilter, setActiveKpiFilter] = useState('all'); // 'all' | 'multi' | 'bench'
+  const [search, setSearch] = useState(() => persistedState?.search ?? '');
+  const [activeKpiFilter, setActiveKpiFilter] = useState(() => persistedState?.activeKpiFilter ?? 'all'); // 'all' | 'multi' | 'bench'
   const [showAddModal, setShowAddModal] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null); // { id, full_name }
   const [removing, setRemoving] = useState(false);
@@ -117,7 +117,10 @@ export default function WorkforceDirectory({ onSelectEmployee360 }) {
       return 'grid';
     }
   });
-  const [tablePage, setTablePage] = useState(1);
+  const [tablePage, setTablePage] = useState(() => persistedState?.tablePage ?? 1);
+  const didMountFilterRef = useRef(false);
+  const onPersistStateRef = useRef(onPersistState);
+  onPersistStateRef.current = onPersistState;
   const [openKebabEmployeeId, setOpenKebabEmployeeId] = useState(null);
   const kebabContainerRef = useRef(null);
 
@@ -409,8 +412,22 @@ export default function WorkforceDirectory({ onSelectEmployee360 }) {
   const totalTablePages = Math.max(1, Math.ceil(filteredEmployees.length / TABLE_ITEMS_PER_PAGE));
 
   useEffect(() => {
+    if (!didMountFilterRef.current) {
+      didMountFilterRef.current = true;
+      return;
+    }
     setTablePage(1);
   }, [search, activeKpiFilter]);
+
+  useEffect(() => {
+    if (!loading && tablePage > totalTablePages) {
+      setTablePage(totalTablePages);
+    }
+  }, [loading, tablePage, totalTablePages]);
+
+  useEffect(() => {
+    onPersistStateRef.current?.({ search, activeKpiFilter, tablePage });
+  }, [search, activeKpiFilter, tablePage]);
 
   const paginatedTableEmployees = useMemo(() => {
     const start = (tablePage - 1) * TABLE_ITEMS_PER_PAGE;

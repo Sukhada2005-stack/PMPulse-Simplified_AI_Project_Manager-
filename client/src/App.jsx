@@ -20,10 +20,36 @@ const SuperuserDashboard = lazy(() => import('./components/SuperuserDashboard'))
 const OtherWorkspaces = lazy(() => import('./components/OtherWorkspaces'));
 const PersonalProfile = lazy(() => import('./components/PersonalProfile'));
 
+const VALID_PM_TABS = new Set([
+  'dashboard',
+  'other_workspaces',
+  'calendar_matrix',
+  'pm_daily_logs',
+  'workforce',
+  'employee_360',
+  'ai_summary',
+  'personal_profile',
+]);
+
+function readUrlNavParams() {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    return {
+      tab: params.get('tab') || null,
+      employeeId: params.get('employeeId') || null,
+      projectId: params.get('projectId') || null,
+    };
+  } catch {
+    return { tab: null, employeeId: null, projectId: null };
+  }
+}
+
 function MainApp() {
   const { user, isPM, loading, logout, sessionExpired } = useAuth();
   const [activeTab, setActiveTab] = useState(() => {
     try {
+      const urlNav = readUrlNavParams();
+      if (urlNav.tab) return urlNav.tab;
       const storedTab = localStorage.getItem('pmpulse_active_tab');
       if (storedTab) return storedTab;
       const storedUser = localStorage.getItem('pulsepm_user');
@@ -40,6 +66,11 @@ function MainApp() {
   });
 
   const [previousTab, setPreviousTab] = useState(null);
+  const [workforceViewState, setWorkforceViewState] = useState({
+    search: '',
+    activeKpiFilter: 'all',
+    tablePage: 1,
+  });
 
   useEffect(() => {
     if (activeTab) {
@@ -49,7 +80,7 @@ function MainApp() {
 
   const [selectedProjectId, setSelectedProjectId] = useState(() => {
     try {
-      return localStorage.getItem('pmpulse_selected_project_id') || null;
+      return readUrlNavParams().projectId || localStorage.getItem('pmpulse_selected_project_id') || null;
     } catch {
       return null;
     }
@@ -65,7 +96,7 @@ function MainApp() {
 
   const [selected360EmployeeId, setSelected360EmployeeId] = useState(() => {
     try {
-      return localStorage.getItem('pmpulse_selected_360_employee_id') || null;
+      return readUrlNavParams().employeeId || localStorage.getItem('pmpulse_selected_360_employee_id') || null;
     } catch {
       return null;
     }
@@ -133,20 +164,103 @@ function MainApp() {
   }, [activeTab]);
 
   const prevUserRef = useRef(user?.id);
+  const prevLoadingRef = useRef(loading);
+  const isPopStateRef = useRef(false);
+  const historyInitializedRef = useRef(false);
+
   useEffect(() => {
+    const justFinishedInitialLoad = prevLoadingRef.current && !loading;
+    prevLoadingRef.current = loading;
+
     if (!loading && user) {
-      // Whenever a PM logs in fresh, entry point is other_workspaces
-      if (!prevUserRef.current && user.id && isPM) {
-        setActiveTab('other_workspaces');
+      const userChanged = prevUserRef.current && prevUserRef.current !== user.id;
+      const isFreshLogin = !prevUserRef.current && !justFinishedInitialLoad;
+
+      if (userChanged || isFreshLogin) {
+        setSelected360EmployeeId(null);
+        setSelectedProjectId(null);
+        setPreviousTab(null);
+        setWorkforceViewState({ search: '', activeKpiFilter: 'all', tablePage: 1 });
+        if (isPM) {
+          setActiveTab('other_workspaces');
+        }
       }
       prevUserRef.current = user.id;
-      if (isPM && activeTab === 'employee_dash') setActiveTab('other_workspaces');
-      if (!isPM && user.user_type !== 'superuser' && activeTab !== 'employee_dash' && activeTab !== 'employee_daily_logs') setActiveTab('employee_dash');
-      if (user.user_type === 'superuser' && activeTab !== 'superuser_hub') setActiveTab('superuser_hub');
-    } else if (!user) {
+
+      if (isPM && (!VALID_PM_TABS.has(activeTab) || activeTab === 'employee_dash')) {
+        setActiveTab('other_workspaces');
+      }
+      if (!isPM && user.user_type !== 'superuser' && activeTab !== 'employee_dash' && activeTab !== 'employee_daily_logs' && activeTab !== 'personal_profile') {
+        setActiveTab('employee_dash');
+      }
+      if (user.user_type === 'superuser' && activeTab !== 'superuser_hub' && activeTab !== 'personal_profile') {
+        setActiveTab('superuser_hub');
+      }
+    } else if (!loading && !user) {
       prevUserRef.current = null;
+      historyInitializedRef.current = false;
+      setSelected360EmployeeId(null);
+      setSelectedProjectId(null);
+      setPreviousTab(null);
+      setWorkforceViewState({ search: '', activeKpiFilter: 'all', tablePage: 1 });
+      if (window.location.search) {
+        window.history.replaceState(null, '', window.location.pathname);
+      }
     }
-  }, [user?.id, user?.user_type, loading, isPM]);
+  }, [user?.id, user?.user_type, loading, isPM, activeTab]);
+
+  // Browser Back/Forward history synchronization
+  useEffect(() => {
+    const handlePopState = (event) => {
+      if (!user) return;
+      const state = event.state && event.state.tab ? event.state : readUrlNavParams();
+      if (!state?.tab) return;
+      isPopStateRef.current = true;
+      setActiveTab(state.tab);
+      setSelected360EmployeeId(state.employeeId || null);
+      if (state.projectId !== undefined) {
+        setSelectedProjectId(state.projectId || null);
+      }
+      setTimeout(() => {
+        isPopStateRef.current = false;
+      }, 0);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [user]);
+
+  useEffect(() => {
+    if (loading || !user || user.is_first_login === 1) return;
+
+    if (isPopStateRef.current) {
+      isPopStateRef.current = false;
+      return;
+    }
+
+    const params = new URLSearchParams();
+    if (activeTab) params.set('tab', activeTab);
+    if (activeTab === 'employee_360' && selected360EmployeeId) {
+      params.set('employeeId', String(selected360EmployeeId));
+    }
+    if ((activeTab === 'dashboard' || activeTab === 'calendar_matrix') && selectedProjectId) {
+      params.set('projectId', String(selectedProjectId));
+    }
+
+    const nextSearch = params.toString() ? `?${params.toString()}` : '';
+    const nextUrl = `${window.location.pathname}${nextSearch}`;
+    const historyState = {
+      tab: activeTab,
+      employeeId: activeTab === 'employee_360' ? (selected360EmployeeId ? String(selected360EmployeeId) : null) : null,
+      projectId: (activeTab === 'dashboard' || activeTab === 'calendar_matrix') ? (selectedProjectId ? String(selectedProjectId) : null) : null,
+    };
+
+    if (!historyInitializedRef.current) {
+      window.history.replaceState(historyState, '', nextUrl);
+      historyInitializedRef.current = true;
+    } else if (window.location.search !== nextSearch) {
+      window.history.pushState(historyState, '', nextUrl);
+    }
+  }, [activeTab, selected360EmployeeId, selectedProjectId, user?.id, user?.is_first_login, loading]);
 
   const [initialDashboardView, setInitialDashboardView] = useState('workspace');
 
@@ -169,11 +283,17 @@ function MainApp() {
     } else if (tabId === 'dashboard') {
       setInitialDashboardView('workspace');
     }
+    if (tabId !== activeTab) {
+      setPreviousTab(activeTab);
+    }
     setActiveTab(tabId);
   };
 
   const handleSelectEmployee360 = (employeeId) => {
-    setSelected360EmployeeId(employeeId);
+    if (activeTab !== 'employee_360') {
+      setPreviousTab(activeTab);
+    }
+    setSelected360EmployeeId(employeeId ? String(employeeId) : null);
     setActiveTab('employee_360');
   };
 
@@ -232,7 +352,7 @@ function MainApp() {
           if (tab === 'dashboard') {
             setInitialDashboardView('workspace');
           }
-          if (tab === 'personal_profile' && activeTab !== 'personal_profile') {
+          if ((tab === 'personal_profile' || tab === 'employee_360') && activeTab !== tab) {
             setPreviousTab(activeTab);
           }
           setActiveTab(tab);
@@ -441,13 +561,22 @@ function MainApp() {
                 {activeTab === 'workforce' && (
                   <WorkforceDirectory
                     onSelectEmployee360={handleSelectEmployee360}
+                    persistedState={workforceViewState}
+                    onPersistState={setWorkforceViewState}
                   />
                 )}
 
                 {activeTab === 'employee_360' && (
                   <Employee360View
                     employeeId={selected360EmployeeId}
-                    onBack={() => setActiveTab('workforce')}
+                    onSelectEmployee={(empId) => setSelected360EmployeeId(empId ? String(empId) : null)}
+                    onBack={() => {
+                      if (previousTab && previousTab !== 'employee_360' && previousTab !== 'personal_profile') {
+                        setActiveTab(previousTab);
+                      } else {
+                        setActiveTab('workforce');
+                      }
+                    }}
                   />
                 )}
 
