@@ -38,8 +38,8 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
   // Meeting scheduler sub-panel
   const [showMeetingModal, setShowMeetingModal] = useState(false);
   const [meetingTopic, setMeetingTopic] = useState('');
-  const [meetingDate, setMeetingDate] = useState('2026-09-03');
-  const [meetingTime, setMeetingTime] = useState('10:00 AM IST');
+  const [meetingDate, setMeetingDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [meetingTime, setMeetingTime] = useState('10:00');
   const [meetingDuration, setMeetingDuration] = useState('30 mins');
   const [meetingLink, setMeetingLink] = useState('https://meet.google.com/pulse-sync');
   const [meetingLocation, setMeetingLocation] = useState('Virtual / Engineering Room 1');
@@ -252,6 +252,11 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
 
       setShowMeetingModal(false);
       setMeetingTopic('');
+      setMeetingDate(new Date().toISOString().split('T')[0]);
+      setMeetingTime('10:00');
+      setMeetingDuration('30 mins');
+      setMeetingLink('https://meet.google.com/pulse-sync');
+      setMeetingLocation('Virtual / Engineering Room 1');
       setTimeout(() => scrollToBottom(true), 50);
     } catch (err) {
       console.error('Failed to schedule meeting:', err);
@@ -545,6 +550,7 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
                   <input
                     type="date"
                     required
+                    min={new Date().toISOString().split('T')[0]}
                     value={meetingDate}
                     onChange={e => setMeetingDate(e.target.value)}
                     className="jira-input text-xs w-full dark:bg-slate-900 dark:border-slate-600 dark:text-slate-100"
@@ -554,9 +560,8 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
                 <div>
                   <label className="block text-[11px] font-bold text-gray-700 dark:text-slate-300 mb-1">Time *</label>
                   <input
-                    type="text"
+                    type="time"
                     required
-                    placeholder="e.g. 10:00 AM IST"
                     value={meetingTime}
                     onChange={e => setMeetingTime(e.target.value)}
                     className="jira-input text-xs w-full dark:bg-slate-900 dark:border-slate-600 dark:text-slate-100"
