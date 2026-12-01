@@ -93,8 +93,8 @@ export default function EmployeeDailyLogs({ selectedWorkspace: propWorkspace }) 
     const assignee = String(task.assignee || task.Responsible || '').trim().toLowerCase();
     if (!assignee || assignee === 'unassigned') return false;
 
-    // Direct ID match
-    if (task.user_id && String(task.user_id) === String(targetId)) return true;
+    // Direct assignee ID match (avoid matching task.user_id creator field for PMs)
+    if (currentUser.user_type !== 'pm' && task.user_id && String(task.user_id) === String(targetId)) return true;
     if (task.assignee_id && String(task.assignee_id) === String(targetId)) return true;
 
     // Match full name or email

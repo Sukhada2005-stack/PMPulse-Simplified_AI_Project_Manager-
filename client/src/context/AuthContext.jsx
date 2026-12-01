@@ -1,10 +1,20 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
+import {
+  getAuthToken,
+  setAuthToken,
+  clearAuthToken,
+  setStoredUser,
+  clearStoredUser,
+  setTabItem,
+  removeTabItem,
+  clearTabSession
+} from '../utils/tabSession';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [token, setToken] = useState(() => localStorage.getItem('pulsepm_token') || null);
+  const [token, setToken] = useState(() => getAuthToken() || null);
   const [user, setUser] = useState(null);
   const [allUsers, setAllUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -20,10 +30,10 @@ export function AuthProvider({ children }) {
     }
   };
 
-  // Initialize session or validate existing session on app boot
+  // Initialize session or validate existing session on app boot (scoped per tab)
   useEffect(() => {
     const initAuth = async () => {
-      const savedToken = localStorage.getItem('pulsepm_token');
+      const savedToken = getAuthToken();
 
       if (savedToken) {
         try {
@@ -32,24 +42,24 @@ export function AuthProvider({ children }) {
             setUser(res.user);
             setToken(savedToken);
             setSessionExpired(false);
-            localStorage.setItem('pulsepm_user', JSON.stringify(res.user));
+            setStoredUser(res.user);
           } else {
             throw new Error('User not found');
           }
         } catch (err) {
           console.warn('Initial session validation failed (fresh request or server restart):', err);
           // When a server is freshly hosted or a fresh request is made with an invalid/expired token,
-          // cleanly clear session and direct user to login home page without session expired modal.
-          localStorage.removeItem('pulsepm_token');
-          localStorage.removeItem('pulsepm_user');
+          // cleanly clear tab session and direct user to login home page without session expired modal.
+          clearAuthToken();
+          clearStoredUser();
           setToken(null);
           setUser(null);
           setSessionExpired(false);
         }
       } else {
-        // No saved token (fresh request / unauthenticated)
-        localStorage.removeItem('pulsepm_token');
-        localStorage.removeItem('pulsepm_user');
+        // No saved token in this tab (fresh request / unauthenticated)
+        clearAuthToken();
+        clearStoredUser();
         setToken(null);
         setUser(null);
         setSessionExpired(false);
@@ -71,7 +81,7 @@ export function AuthProvider({ children }) {
 
     const expireSession = () => {
       console.warn('Session expired due to inactivity while application was open');
-      localStorage.removeItem('pulsepm_token');
+      clearAuthToken();
       setToken(null);
       setSessionExpired(true);
       window.dispatchEvent(new CustomEvent('session_expired'));
@@ -115,9 +125,9 @@ export function AuthProvider({ children }) {
   const loginAsDefaultPM = async () => {
     try {
       const res = await api.auth.login('alex.mercer@pulsepm.internal', 'password123');
-      localStorage.setItem('pulsepm_token', res.token);
-      localStorage.setItem('pulsepm_user', JSON.stringify(res.user));
-      localStorage.setItem('pmpulse_active_tab', 'other_workspaces');
+      setAuthToken(res.token);
+      setStoredUser(res.user);
+      setTabItem('pmpulse_active_tab', 'other_workspaces');
       setToken(res.token);
       setUser(res.user);
       setSessionExpired(false);
@@ -130,10 +140,10 @@ export function AuthProvider({ children }) {
     setLoading(true);
     try {
       const res = await api.auth.login(targetUserEmail, 'password123');
-      localStorage.setItem('pulsepm_token', res.token);
-      localStorage.setItem('pulsepm_user', JSON.stringify(res.user));
-      localStorage.removeItem('pmpulse_active_workspace');
-      localStorage.setItem('pmpulse_active_tab', res.user?.user_type === 'pm' ? 'other_workspaces' : (res.user?.user_type === 'superuser' ? 'superuser_hub' : 'employee_dash'));
+      setAuthToken(res.token);
+      setStoredUser(res.user);
+      removeTabItem('pmpulse_active_workspace');
+      setTabItem('pmpulse_active_tab', res.user?.user_type === 'pm' ? 'other_workspaces' : (res.user?.user_type === 'superuser' ? 'superuser_hub' : 'employee_dash'));
       setToken(res.token);
       setUser(res.user);
       setSessionExpired(false);
@@ -147,10 +157,10 @@ export function AuthProvider({ children }) {
   const login = async (email, password) => {
     const res = await api.auth.login(email, password);
     if (!res.requires_password_change) {
-      localStorage.setItem('pulsepm_token', res.token);
-      localStorage.setItem('pulsepm_user', JSON.stringify(res.user));
+      setAuthToken(res.token);
+      setStoredUser(res.user);
       if (res.user?.user_type === 'pm') {
-        localStorage.setItem('pmpulse_active_tab', 'other_workspaces');
+        setTabItem('pmpulse_active_tab', 'other_workspaces');
       }
       setToken(res.token);
       setUser(res.user);
@@ -160,10 +170,10 @@ export function AuthProvider({ children }) {
   };
 
   const completeLogin = (tokenData, userData) => {
-    localStorage.setItem('pulsepm_token', tokenData);
-    localStorage.setItem('pulsepm_user', JSON.stringify(userData));
+    setAuthToken(tokenData);
+    setStoredUser(userData);
     if (userData?.user_type === 'pm') {
-      localStorage.setItem('pmpulse_active_tab', 'other_workspaces');
+      setTabItem('pmpulse_active_tab', 'other_workspaces');
     }
     setToken(tokenData);
     setUser(userData);
@@ -171,13 +181,7 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
-    localStorage.removeItem('pulsepm_token');
-    localStorage.removeItem('pulsepm_user');
-    localStorage.removeItem('pmpulse_active_workspace');
-    localStorage.removeItem('pmpulse_active_tab');
-    localStorage.removeItem('pmpulse_active_view');
-    localStorage.removeItem('pmpulse_selected_project_id');
-    localStorage.removeItem('pmpulse_selected_360_employee_id');
+    clearTabSession();
     setToken(null);
     setUser(null);
     setSessionExpired(false);
@@ -187,11 +191,7 @@ export function AuthProvider({ children }) {
     setUser(prev => {
       if (!prev) return null;
       const updated = { ...prev, ...newData };
-      try {
-        localStorage.setItem('pulsepm_user', JSON.stringify(updated));
-      } catch (err) {
-        console.error('Failed to sync pulsepm_user in localStorage', err);
-      }
+      setStoredUser(updated);
       return updated;
     });
     setAllUsers(prev => prev.map(u => (u.id === user?.id || (newData.id && u.id === newData.id)) ? { ...u, ...newData } : u));

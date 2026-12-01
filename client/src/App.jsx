@@ -7,6 +7,7 @@ import SetPassword from './components/SetPassword';
 import SessionReauthModal from './components/SessionReauthModal';
 import { Loader2, Sun, Moon, LogOut, Search } from 'lucide-react';
 import { api } from './services/api';
+import { getTabItem, setTabItem, removeTabItem, getStoredUser } from './utils/tabSession';
 
 // Lazy-loaded dashboard components for fast initial load and code splitting
 const PMDashboard = lazy(() => import('./components/PMDashboard'));
@@ -31,6 +32,15 @@ const VALID_PM_TABS = new Set([
   'personal_profile',
 ]);
 
+const PROJECT_SCOPED_TABS = new Set([
+  'dashboard',
+  'calendar_matrix',
+  'pm_daily_logs',
+  'ai_summary',
+  'employee_dash',
+  'employee_daily_logs',
+]);
+
 function readUrlNavParams() {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -50,11 +60,10 @@ function MainApp() {
     try {
       const urlNav = readUrlNavParams();
       if (urlNav.tab) return urlNav.tab;
-      const storedTab = localStorage.getItem('pmpulse_active_tab');
+      const storedTab = getTabItem('pmpulse_active_tab');
       if (storedTab) return storedTab;
-      const storedUser = localStorage.getItem('pulsepm_user');
-      if (storedUser) {
-        const u = JSON.parse(storedUser);
+      const u = getStoredUser();
+      if (u) {
         if (u?.user_type === 'pm') return 'other_workspaces';
         if (u?.user_type === 'superuser') return 'superuser_hub';
         return 'employee_dash';
@@ -74,13 +83,13 @@ function MainApp() {
 
   useEffect(() => {
     if (activeTab) {
-      localStorage.setItem('pmpulse_active_tab', activeTab);
+      setTabItem('pmpulse_active_tab', activeTab);
     }
   }, [activeTab]);
 
   const [selectedProjectId, setSelectedProjectId] = useState(() => {
     try {
-      return readUrlNavParams().projectId || localStorage.getItem('pmpulse_selected_project_id') || null;
+      return readUrlNavParams().projectId || getTabItem('pmpulse_selected_project_id') || null;
     } catch {
       return null;
     }
@@ -88,15 +97,15 @@ function MainApp() {
 
   useEffect(() => {
     if (selectedProjectId) {
-      localStorage.setItem('pmpulse_selected_project_id', String(selectedProjectId));
+      setTabItem('pmpulse_selected_project_id', String(selectedProjectId));
     } else {
-      localStorage.removeItem('pmpulse_selected_project_id');
+      removeTabItem('pmpulse_selected_project_id');
     }
   }, [selectedProjectId]);
 
   const [selected360EmployeeId, setSelected360EmployeeId] = useState(() => {
     try {
-      return readUrlNavParams().employeeId || localStorage.getItem('pmpulse_selected_360_employee_id') || null;
+      return readUrlNavParams().employeeId || getTabItem('pmpulse_selected_360_employee_id') || null;
     } catch {
       return null;
     }
@@ -104,9 +113,9 @@ function MainApp() {
 
   useEffect(() => {
     if (selected360EmployeeId) {
-      localStorage.setItem('pmpulse_selected_360_employee_id', String(selected360EmployeeId));
+      setTabItem('pmpulse_selected_360_employee_id', String(selected360EmployeeId));
     } else {
-      localStorage.removeItem('pmpulse_selected_360_employee_id');
+      removeTabItem('pmpulse_selected_360_employee_id');
     }
   }, [selected360EmployeeId]);
 
@@ -115,13 +124,13 @@ function MainApp() {
   
   const [workspaces, setWorkspaces] = useState([]);
   const [selectedWorkspace, setSelectedWorkspace] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('pmpulse_active_workspace')) || null; }
+    try { return JSON.parse(getTabItem('pmpulse_active_workspace')) || null; }
     catch { return null; }
   });
 
   useEffect(() => {
-    if (selectedWorkspace) localStorage.setItem('pmpulse_active_workspace', JSON.stringify(selectedWorkspace));
-    else localStorage.removeItem('pmpulse_active_workspace');
+    if (selectedWorkspace) setTabItem('pmpulse_active_workspace', JSON.stringify(selectedWorkspace));
+    else removeTabItem('pmpulse_active_workspace');
   }, [selectedWorkspace]);
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -134,7 +143,12 @@ function MainApp() {
         const res = await api.projects.getAll();
         const projectList = res.projects || [];
         setWorkspaces(projectList);
+        const urlProjectId = readUrlNavParams().projectId || selectedProjectId;
         setSelectedWorkspace(prev => {
+          if (urlProjectId) {
+            const urlMatch = projectList.find(p => String(p.id) === String(urlProjectId));
+            if (urlMatch) return urlMatch;
+          }
           if (!prev) return projectList[0] || null;
           const match = projectList.find(p => String(p.id) === String(prev.id));
           return match || projectList[0] || prev;
@@ -220,6 +234,10 @@ function MainApp() {
       setSelected360EmployeeId(state.employeeId || null);
       if (state.projectId !== undefined) {
         setSelectedProjectId(state.projectId || null);
+        if (state.projectId && workspaces.length > 0) {
+          const match = workspaces.find(w => String(w.id) === String(state.projectId));
+          if (match) setSelectedWorkspace(match);
+        }
       }
       setTimeout(() => {
         isPopStateRef.current = false;
@@ -227,7 +245,7 @@ function MainApp() {
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [user]);
+  }, [user, workspaces]);
 
   useEffect(() => {
     if (loading || !user || user.is_first_login === 1) return;
@@ -242,8 +260,9 @@ function MainApp() {
     if (activeTab === 'employee_360' && selected360EmployeeId) {
       params.set('employeeId', String(selected360EmployeeId));
     }
-    if ((activeTab === 'dashboard' || activeTab === 'calendar_matrix') && selectedProjectId) {
-      params.set('projectId', String(selectedProjectId));
+    const effectiveProjectId = selectedProjectId || selectedWorkspace?.id;
+    if (PROJECT_SCOPED_TABS.has(activeTab) && effectiveProjectId) {
+      params.set('projectId', String(effectiveProjectId));
     }
 
     const nextSearch = params.toString() ? `?${params.toString()}` : '';
@@ -251,7 +270,7 @@ function MainApp() {
     const historyState = {
       tab: activeTab,
       employeeId: activeTab === 'employee_360' ? (selected360EmployeeId ? String(selected360EmployeeId) : null) : null,
-      projectId: (activeTab === 'dashboard' || activeTab === 'calendar_matrix') ? (selectedProjectId ? String(selectedProjectId) : null) : null,
+      projectId: PROJECT_SCOPED_TABS.has(activeTab) ? (effectiveProjectId ? String(effectiveProjectId) : null) : null,
     };
 
     if (!historyInitializedRef.current) {
@@ -260,7 +279,7 @@ function MainApp() {
     } else if (window.location.search !== nextSearch) {
       window.history.pushState(historyState, '', nextUrl);
     }
-  }, [activeTab, selected360EmployeeId, selectedProjectId, user?.id, user?.is_first_login, loading]);
+  }, [activeTab, selected360EmployeeId, selectedProjectId, selectedWorkspace?.id, user?.id, user?.is_first_login, loading]);
 
   const [initialDashboardView, setInitialDashboardView] = useState('workspace');
 
@@ -443,6 +462,7 @@ function MainApp() {
                       onMouseDown={(e) => {
                         e.preventDefault(); // Prevent input blur
                         setSelectedWorkspace(workspace);
+                        setSelectedProjectId(workspace.id);
                         setSearchQuery(workspace.name || workspace.title);
                         setIsDropdownOpen(false);
                       }}

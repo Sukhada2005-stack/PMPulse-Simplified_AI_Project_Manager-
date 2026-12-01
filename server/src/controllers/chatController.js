@@ -14,12 +14,34 @@ CREATE TABLE IF NOT EXISTS project_messages (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_project_messages_project ON project_messages(project_id, created_at);
+
+CREATE TABLE IF NOT EXISTS project_message_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    viewed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(message_id, user_id),
+    FOREIGN KEY (message_id) REFERENCES project_messages(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_project_message_views_msg ON project_message_views(message_id);
 `);
+
+/** Normalize SQLite UTC timestamps ("YYYY-MM-DD HH:MM:SS") to ISO-8601 UTC ("...Z"). */
+const toIsoUtc = (ts) => {
+    if (!ts) return ts;
+    const str = String(ts).trim();
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(str)) {
+        return `${str.replace(' ', 'T')}Z`;
+    }
+    return str;
+};
 
 // Get all messages for a specific project
 export const getProjectMessages = (req, res) => {
     try {
         const projectId = parseInt(req.params.id, 10);
+        const requesterId = Number(req.user?.id);
         if (!projectId) {
             return res.status(400).json({ error: 'Valid Project ID is required' });
         }
@@ -40,16 +62,54 @@ export const getProjectMessages = (req, res) => {
                 pm.created_at,
                 u.full_name as sender_name,
                 u.role_title as sender_role,
-                u.avatar_url as sender_avatar,
+                COALESCE(NULLIF(up.avatar_url, ''), NULLIF(u.avatar_url, '')) as sender_avatar,
                 u.user_type as sender_type,
                 u.email as sender_email
             FROM project_messages pm
             JOIN users u ON pm.user_id = u.id
+            LEFT JOIN user_profiles up ON up.user_id = u.id
             WHERE pm.project_id = ?
             ORDER BY pm.created_at ASC, pm.id ASC
         `).all(projectId);
 
-        // Parse metadata if present
+        // Fetch read-receipt views for all messages in this project (excluding self-views)
+        const views = db.prepare(`
+            SELECT
+                pmv.message_id,
+                pmv.user_id,
+                pmv.viewed_at,
+                u.full_name,
+                u.role_title,
+                COALESCE(NULLIF(up.avatar_url, ''), NULLIF(u.avatar_url, '')) as avatar_url,
+                u.user_type
+            FROM project_message_views pmv
+            JOIN project_messages pm ON pmv.message_id = pm.id
+            JOIN users u ON pmv.user_id = u.id
+            LEFT JOIN user_profiles up ON up.user_id = u.id
+            WHERE pm.project_id = ? AND pmv.user_id != pm.user_id
+            ORDER BY pmv.viewed_at ASC, pmv.id ASC
+        `).all(projectId);
+
+        const viewsByMessage = new Map();
+        const seenByRequester = new Set();
+        for (const v of views) {
+            if (Number(v.user_id) === requesterId) {
+                seenByRequester.add(v.message_id);
+            }
+            if (!viewsByMessage.has(v.message_id)) {
+                viewsByMessage.set(v.message_id, []);
+            }
+            viewsByMessage.get(v.message_id).push({
+                user_id: v.user_id,
+                full_name: v.full_name,
+                role_title: v.role_title,
+                avatar_url: v.avatar_url,
+                user_type: v.user_type,
+                viewed_at: toIsoUtc(v.viewed_at)
+            });
+        }
+
+        // Parse metadata if present; expose viewed_by strictly to each message's sender
         const parsedMessages = messages.map(m => {
             let meta = null;
             if (m.metadata) {
@@ -59,17 +119,22 @@ export const getProjectMessages = (req, res) => {
                     meta = null;
                 }
             }
+            const isSender = Number(m.user_id) === requesterId;
             return {
                 ...m,
-                metadata: meta
+                created_at: toIsoUtc(m.created_at),
+                metadata: meta,
+                has_viewed: isSender || seenByRequester.has(m.id),
+                viewed_by: isSender ? (viewsByMessage.get(m.id) || []) : []
             };
         });
 
         // Also fetch project members for context
         const members = db.prepare(`
-            SELECT u.id, u.full_name, u.role_title, u.avatar_url, u.user_type
+            SELECT u.id, u.full_name, u.role_title, COALESCE(NULLIF(up.avatar_url, ''), NULLIF(u.avatar_url, '')) as avatar_url, u.user_type
             FROM project_members pmem
             JOIN users u ON pmem.user_id = u.id
+            LEFT JOIN user_profiles up ON up.user_id = u.id
             WHERE pmem.project_id = ?
         `).all(projectId);
 
@@ -126,11 +191,12 @@ export const sendProjectMessage = (req, res) => {
                 pm.created_at,
                 u.full_name as sender_name,
                 u.role_title as sender_role,
-                u.avatar_url as sender_avatar,
+                COALESCE(NULLIF(up.avatar_url, ''), NULLIF(u.avatar_url, '')) as sender_avatar,
                 u.user_type as sender_type,
                 u.email as sender_email
             FROM project_messages pm
             JOIN users u ON pm.user_id = u.id
+            LEFT JOIN user_profiles up ON up.user_id = u.id
             WHERE pm.id = ?
         `).get(messageId);
 
@@ -146,11 +212,66 @@ export const sendProjectMessage = (req, res) => {
         res.status(201).json({
             message: {
                 ...createdMessage,
-                metadata: parsedMeta
+                created_at: toIsoUtc(createdMessage.created_at),
+                metadata: parsedMeta,
+                has_viewed: true,
+                viewed_by: []
             }
         });
     } catch (err) {
         console.error('sendProjectMessage error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+// Mark project messages as viewed by the current authenticated user
+export const markProjectMessagesSeen = (req, res) => {
+    try {
+        const projectId = parseInt(req.params.id, 10);
+        const userId = req.user.id;
+        const { messageIds } = req.body;
+
+        if (!projectId) {
+            return res.status(400).json({ error: 'Valid Project ID is required' });
+        }
+
+        if (!Array.isArray(messageIds) || messageIds.length === 0) {
+            return res.json({ marked: 0 });
+        }
+
+        const validIds = [...new Set(
+            messageIds.map(id => parseInt(id, 10)).filter(id => Number.isInteger(id) && id > 0)
+        )];
+
+        if (validIds.length === 0) {
+            return res.json({ marked: 0 });
+        }
+
+        const project = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+        if (!project) {
+            return res.status(404).json({ error: 'Project not found' });
+        }
+
+        const insertView = db.prepare(`
+            INSERT OR IGNORE INTO project_message_views (message_id, user_id, viewed_at)
+            SELECT pm.id, ?, datetime('now')
+            FROM project_messages pm
+            WHERE pm.id = ? AND pm.project_id = ? AND pm.user_id != ?
+        `);
+
+        const markAll = db.transaction((ids) => {
+            let count = 0;
+            for (const msgId of ids) {
+                const info = insertView.run(userId, msgId, projectId, userId);
+                count += info.changes;
+            }
+            return count;
+        });
+
+        const marked = markAll(validIds);
+        res.json({ marked });
+    } catch (err) {
+        console.error('markProjectMessagesSeen error:', err);
         res.status(500).json({ error: err.message });
     }
 };

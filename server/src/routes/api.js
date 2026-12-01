@@ -4,7 +4,7 @@ import { createEmployee, getEmployees, getEmployeeAnalytics, deleteEmployee, sen
 import { createProject, getProjects, getProjectById, createTask, getMyTasks, addProjectMember, updateProject, deleteProject, removeProjectMember, getProjectTasks, getAllProjectsTasks, createWorkspaceTask, updateWorkspaceTask, syncWorkspaceTasks, importProjectTasks, deleteProjectTasks, deleteWorkspaceTask, getProjectDocs, createProjectDoc, deleteProjectDoc } from '../controllers/projectController.js';
 import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getActiveBlockers, parseVoiceStandup } from '../controllers/dailyLogController.js';
 import { generateSummary } from '../controllers/aiController.js';
-import { getProjectMessages, sendProjectMessage } from '../controllers/chatController.js';
+import { getProjectMessages, sendProjectMessage, markProjectMessagesSeen } from '../controllers/chatController.js';
 import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce } from '../controllers/superuserController.js';
 import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '../controllers/copilotController.js';
 import { generateExecutiveReport } from '../controllers/reportController.js';
@@ -75,6 +75,7 @@ router.delete('/projects/:id/members/:userId', authenticateToken, requirePM, rem
 // --- Project Team Chat & Meeting Scheduler ---
 router.get('/projects/:id/messages', authenticateToken, getProjectMessages);
 router.post('/projects/:id/messages', authenticateToken, sendProjectMessage);
+router.post('/projects/:id/messages/seen', authenticateToken, markProjectMessagesSeen);
 
 // --- Daily Submissions & Interactive Calendar Matrix ---
 router.post('/tasks/:id/daily-log', authenticateToken, submitDailyLog);

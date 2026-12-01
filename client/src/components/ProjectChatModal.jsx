@@ -21,8 +21,49 @@ import {
   CheckCircle2,
   AlertTriangle,
   FolderGit2,
-  CalendarPlus
+  CalendarPlus,
+  Maximize2,
+  Minimize2,
+  Info,
+  Eye
 } from 'lucide-react';
+
+function getInitials(name) {
+  if (!name) return 'U';
+  const parts = String(name).trim().split(/\s+/);
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function ChatAvatar({ src, name, sizeClass = 'w-8 h-8', textClass = 'text-[11px]', extraClass = '' }) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
+  if (src && !imgError) {
+    return (
+      <img
+        src={src}
+        alt={name || 'User'}
+        onError={() => setImgError(true)}
+        className={`${sizeClass} rounded-full border border-gray-200 dark:border-slate-700 object-cover shadow-sm flex-shrink-0 ${extraClass}`}
+      />
+    );
+  }
+
+  return (
+    <div
+      title={name || 'User'}
+      className={`${sizeClass} rounded-full border border-amber-400/50 dark:border-amber-500/40 bg-gradient-to-tr from-amber-100/80 via-slate-100 to-slate-200 dark:from-[#0f172a] dark:via-[#1e293b] dark:to-[#334155] flex items-center justify-center shadow-sm flex-shrink-0 select-none ${extraClass}`}
+    >
+      <span className={`${textClass} font-extrabold tracking-wide text-amber-600 dark:text-[var(--acube-gold,#eeb20d)]`}>
+        {getInitials(name)}
+      </span>
+    </div>
+  );
+}
 
 export default function ProjectChatModal({ projectId, projects = [], onClose }) {
   const { user } = useAuth();
@@ -49,29 +90,45 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
   const isAtBottomRef = useRef(true);
   const initialLoadDoneRef = useRef(false);
   const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [dragPosition, setDragPosition] = useState({ x: 0, y: 0 });
+  const [infoMessageId, setInfoMessageId] = useState(null);
 
-  // Handle Escape key to close
+  const infoMessage = messages.find(m => m.id === infoMessageId && Number(m.user_id) === Number(user?.id)) || null;
+
+  // Handle Escape key to close info drawer first, then modal
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
-        onClose();
+        if (infoMessageId !== null) {
+          setInfoMessageId(null);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [onClose]);
+  }, [onClose, infoMessageId]);
 
-  // Fetch project list if not passed
+  // Sync activeProjectId if parent projectId changes
+  useEffect(() => {
+    if (projectId) {
+      setActiveProjectId(projectId);
+    }
+  }, [projectId]);
+
+  // Resolve active project only if no projectId prop was provided
   useEffect(() => {
     async function loadProjects() {
-      if (projectList.length === 0) {
+      if (!activeProjectId && projectList.length === 0) {
         try {
           const res = await api.projects.getAll();
           const pjs = res.projects || [];
           setProjectList(pjs);
-          if (!activeProjectId && pjs.length > 0) {
+          if (pjs.length > 0) {
             setActiveProjectId(pjs[0].id);
           }
         } catch (err) {
@@ -82,11 +139,12 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
     loadProjects();
   }, [projectList, activeProjectId]);
 
-  // Reset scroll state when active project changes
+  // Reset scroll & drawer state when active project changes
   useEffect(() => {
     initialLoadDoneRef.current = false;
     isAtBottomRef.current = true;
     setIsUserScrolledUp(false);
+    setInfoMessageId(null);
   }, [activeProjectId]);
 
   // Load chat messages and poll
@@ -108,6 +166,17 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
           window.dispatchEvent(new CustomEvent('pmpulse_chat_read', {
             detail: { projectId: activeProjectId, lastMessageId: maxId }
           }));
+        }
+
+        const unseenIds = msgs
+          .filter(m => Number(m.user_id) !== Number(user.id) && !m.has_viewed)
+          .map(m => m.id)
+          .filter(Boolean);
+
+        if (unseenIds.length > 0) {
+          const unseenSet = new Set(unseenIds);
+          setMessages(prev => prev.map(m => (unseenSet.has(m.id) ? { ...m, has_viewed: true } : m)));
+          api.projects.markMessagesSeen(activeProjectId, unseenIds).catch(() => {});
         }
       }
     } catch (err) {
@@ -266,11 +335,23 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
     }
   };
 
+  // Parse SQLite UTC or ISO timestamp safely into local Date
+  const parseUtcTimestamp = (ts) => {
+    if (!ts) return null;
+    if (ts instanceof Date) return ts;
+    const str = String(ts).trim();
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(str)) {
+      return new Date(`${str.replace(' ', 'T')}Z`);
+    }
+    return new Date(str);
+  };
+
   // Format timestamp
   const formatTime = (ts) => {
     if (!ts) return '';
     try {
-      const date = new Date(ts);
+      const date = parseUtcTimestamp(ts);
+      if (!date || Number.isNaN(date.getTime())) return ts;
       return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     } catch {
       return ts;
@@ -280,7 +361,8 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
   const formatDateLabel = (ts) => {
     if (!ts) return '';
     try {
-      const date = new Date(ts);
+      const date = parseUtcTimestamp(ts);
+      if (!date || Number.isNaN(date.getTime())) return ts;
       return date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
     } catch {
       return ts;
@@ -291,7 +373,7 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
 
   return createPortal(
     <div
-      className="fixed inset-0 flex items-center justify-center p-4 overflow-y-auto animate-fade-in"
+      className={`fixed inset-0 flex items-center justify-center ${isExpanded ? 'p-0' : 'p-4'} overflow-y-auto animate-fade-in`}
       style={{
         position: 'fixed',
         top: 0,
@@ -311,59 +393,61 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
         }
       }}
     >
-      <Draggable nodeRef={dragNodeRef} handle=".chat-drag-handle">
+      <Draggable
+        nodeRef={dragNodeRef}
+        handle=".chat-drag-handle"
+        cancel="button, select, input, a"
+        disabled={isExpanded}
+        position={isExpanded ? { x: 0, y: 0 } : dragPosition}
+        onStop={(_, data) => setDragPosition({ x: data.x, y: data.y })}
+      >
         <div
           ref={dragNodeRef}
           onClick={(e) => e.stopPropagation()}
-          className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)] border border-gray-300 dark:border-slate-700 flex flex-col overflow-hidden relative pointer-events-auto w-[95vw] sm:w-[450px] md:w-[600px] text-gray-900 dark:text-slate-100 my-auto"
-          style={{ height: 'min(75vh, 600px)', minHeight: '400px' }}
+          className={`bg-white dark:bg-slate-900 shadow-2xl dark:shadow-[0_20px_50px_rgba(0,0,0,0.5)] flex flex-col overflow-hidden relative pointer-events-auto text-gray-900 dark:text-slate-100 ${
+            isExpanded
+              ? 'w-screen h-screen rounded-none border-0'
+              : 'rounded-2xl border border-gray-300 dark:border-slate-700 w-[95vw] sm:w-[450px] md:w-[600px] my-auto'
+          }`}
+          style={isExpanded ? { width: '100vw', height: '100vh' } : { height: 'min(75vh, 600px)', minHeight: '400px' }}
         >
           {/* ── TOP HEADER (Always Sticky & High Visibility) ────────── */}
-          <div className="chat-drag-handle cursor-move p-3.5 sm:p-4 border-b border-gray-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-900 flex-shrink-0">
-            <div className="flex items-center gap-3">
+          <div className={`chat-drag-handle ${isExpanded ? 'cursor-default' : 'cursor-move'} p-3.5 sm:p-4 border-b border-gray-200 dark:border-slate-700 flex items-center justify-between gap-3 bg-white dark:bg-slate-900 flex-shrink-0`}>
+            <div className="flex items-center gap-3 min-w-0">
               <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 border border-blue-100 dark:border-blue-800/50 flex-shrink-0">
                 <MessageSquare className="w-5 h-5" />
               </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                    Project Discussions &amp; Sync
-                  </span>
-                  <span className="lozenge lozenge-success text-[10px]">Live Team Channel</span>
-                </div>
-                <h2 className="text-base sm:text-lg font-bold tracking-tight text-gray-900 dark:text-slate-100 flex items-center gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 block">
+                  Project Discussions &amp; Sync
+                </span>
+                <h2 className="text-base sm:text-lg font-bold tracking-tight text-gray-900 dark:text-slate-100 truncate">
                   {projectData?.title || 'Project Team Workspace'}
                 </h2>
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Project Switcher */}
-              {projectList.length > 0 && (
-                <div className="relative">
-                  <select
-                    value={activeProjectId || ''}
-                    onChange={(e) => setActiveProjectId(parseInt(e.target.value, 10))}
-                    className="jira-select text-xs font-semibold py-1.5 pl-2.5 pr-7 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-600"
-                    style={{ minWidth: '160px' }}
-                  >
-                    {projectList.map(p => (
-                      <option key={p.id} value={p.id}>
-                        📁 {p.title}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {/* Schedule Meeting Shortcut */}
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {/* Enlarge / Minimize Modal Toggle */}
               <button
-                onClick={() => setShowMeetingModal(true)}
-                className="btn-secondary text-xs text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 py-1.5 px-2.5"
-                title="Schedule a team sync or milestone meeting"
+                type="button"
+                onClick={() => setIsExpanded(prev => !prev)}
+                className="btn-secondary p-1.5 text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 border-gray-200 dark:border-slate-700"
+                title={isExpanded ? 'Restore original size' : 'Enlarge to full screen'}
+                aria-label={isExpanded ? 'Minimize modal' : 'Enlarge modal'}
               >
-                <CalendarPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span className="hidden sm:inline">Schedule Meeting</span>
+                {isExpanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
+              {/* Close Modal Button */}
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-secondary p-1.5 text-gray-600 dark:text-slate-300 hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 border-gray-200 dark:border-slate-700"
+                title="Close Chat (Esc)"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -406,7 +490,7 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
             ) : (
               <div className="space-y-4">
                 {messages.map((msg, index) => {
-                  const isMe = msg.user_id === user?.id;
+                  const isMe = Number(msg.user_id) === Number(user?.id);
                   const isPM = msg.sender_type === 'pm';
                   const isMeeting = msg.message_type === 'meeting';
                   const meta = msg.metadata;
@@ -417,10 +501,12 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
                       className={`flex gap-3 items-start ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
                     >
                       {/* Avatar */}
-                      <img
-                        src={msg.sender_avatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${msg.sender_name}`}
-                        alt={msg.sender_name}
-                        className="w-8 h-8 rounded-full border border-gray-200 dark:border-slate-700 object-cover shadow-sm flex-shrink-0 mt-0.5"
+                      <ChatAvatar
+                        src={isMe && user?.avatar_url !== undefined ? user.avatar_url : msg.sender_avatar}
+                        name={msg.sender_name}
+                        sizeClass="w-8 h-8"
+                        textClass="text-[11px]"
+                        extraClass="mt-0.5"
                       />
 
                       {/* Content Box */}
@@ -434,6 +520,24 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
                             <span className="text-[10px] text-gray-500 dark:text-slate-400">({msg.sender_role})</span>
                           )}
                           <span className="text-[10px] text-gray-400 font-mono ml-1">{formatTime(msg.created_at)}</span>
+                          {isMe && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowMeetingModal(false);
+                                setInfoMessageId(prev => (prev === msg.id ? null : msg.id));
+                              }}
+                              className={`p-1 rounded-full transition-colors ${
+                                infoMessageId === msg.id
+                                  ? 'bg-blue-100 text-blue-600 dark:bg-blue-900/60 dark:text-blue-300'
+                                  : 'text-gray-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:text-blue-400 dark:hover:bg-slate-800'
+                              }`}
+                              title="Message info (viewed by)"
+                              aria-label="View members who saw this message"
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
 
                         {/* Message Bubble or Meeting Card */}
@@ -625,6 +729,93 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
             </div>
           )}
 
+          {/* ── MESSAGE INFO / VIEWERS BOTTOM DRAWER (~50% height) ─── */}
+          {infoMessage && (
+            <div className="absolute inset-x-0 bottom-0 h-[50%] z-30 bg-white dark:bg-slate-900 border-t-2 border-blue-500/80 dark:border-blue-500 shadow-[0_-12px_35px_rgba(0,0,0,0.28)] flex flex-col animate-fade-up">
+              <div className="px-4 py-3 border-b border-gray-200 dark:border-slate-700 bg-gray-50/90 dark:bg-slate-800/90 flex items-center justify-between gap-2 flex-shrink-0">
+                <div className="flex items-center gap-2">
+                  <div className="p-1.5 rounded-lg bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400">
+                    <Info className="w-4 h-4" />
+                  </div>
+                  <h4 className="text-xs font-bold text-gray-900 dark:text-slate-100 uppercase tracking-wide flex items-center gap-1.5">
+                    <span>Message Info</span>
+                    <span className="lozenge lozenge-blue text-[10px]">
+                      Seen by {(infoMessage.viewed_by || []).length}
+                    </span>
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInfoMessageId(null)}
+                  className="p-1 rounded-lg text-gray-500 hover:text-gray-800 hover:bg-gray-200/70 dark:text-slate-400 dark:hover:text-slate-200 dark:hover:bg-slate-700 transition-colors"
+                  title="Close message info"
+                  aria-label="Close message info drawer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-4 py-2 border-b border-gray-100 dark:border-slate-800 bg-blue-50/50 dark:bg-slate-800/40 flex items-center justify-between gap-3 flex-shrink-0">
+                <p className="text-xs text-gray-700 dark:text-slate-300 truncate font-medium">
+                  {infoMessage.message_type === 'meeting'
+                    ? `Meeting: ${infoMessage.metadata?.topic || infoMessage.message}`
+                    : infoMessage.message}
+                </p>
+                <span className="text-[10px] text-gray-400 font-mono flex-shrink-0">
+                  {formatDateLabel(infoMessage.created_at)} · {formatTime(infoMessage.created_at)}
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-3 sm:p-4 space-y-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-slate-400 flex items-center gap-1.5 mb-2">
+                  <Eye className="w-3.5 h-3.5 text-blue-500" />
+                  <span>Viewed By ({(infoMessage.viewed_by || []).length})</span>
+                </div>
+
+                {(infoMessage.viewed_by || []).length === 0 ? (
+                  <div className="py-8 text-center text-xs text-gray-500 dark:text-slate-400">
+                    No other team members have viewed this message yet.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {infoMessage.viewed_by.map((viewer) => (
+                      <div
+                        key={viewer.user_id}
+                        className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-gray-50 dark:bg-slate-800/70 border border-gray-100 dark:border-slate-700/70"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <ChatAvatar
+                            src={viewer.avatar_url}
+                            name={viewer.full_name}
+                            sizeClass="w-7 h-7"
+                            textClass="text-[10px]"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-gray-900 dark:text-slate-100 truncate">
+                                {viewer.full_name}
+                              </span>
+                              {viewer.user_type === 'pm' ? (
+                                <span className="lozenge lozenge-blue text-[9px] font-bold">PM</span>
+                              ) : (
+                                <span className="text-[10px] text-gray-500 dark:text-slate-400 truncate">
+                                  ({viewer.role_title})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-[10px] text-gray-500 dark:text-slate-400 font-mono flex-shrink-0">
+                          {formatDateLabel(viewer.viewed_at)} · {formatTime(viewer.viewed_at)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Floating Scroll to Latest Button */}
           {isUserScrolledUp && (
             <div className="absolute bottom-20 right-6 z-20">
@@ -641,13 +832,18 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
 
           {/* ── MESSAGE COMPOSER / INPUT BAR ───────────────────────── */}
           <form onSubmit={handleSendMessage} className="p-3 sm:p-4 bg-white dark:bg-slate-900 border-t border-gray-200 dark:border-slate-700 flex items-center gap-2 relative">
+            {/* Schedule Meeting Shortcut */}
             <button
               type="button"
-              onClick={() => setShowMeetingModal(prev => !prev)}
-              className="p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 text-gray-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors flex-shrink-0"
-              title="Schedule Meeting"
+              onClick={() => {
+                setInfoMessageId(null);
+                setShowMeetingModal(prev => !prev);
+              }}
+              className="btn-secondary text-xs text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 py-2 px-2.5 flex-shrink-0"
+              title="Schedule a team sync or milestone meeting"
             >
-              <CalendarPlus className="w-4 h-4" />
+              <CalendarPlus className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <span className="hidden sm:inline">Schedule Meeting</span>
             </button>
 
             <input
@@ -666,16 +862,6 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
             >
               <Send className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Send</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onClose}
-              className="btn-secondary px-3 py-2.5 text-xs text-gray-600 dark:text-slate-300 hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 flex-shrink-0"
-              title="Close Chat (Esc)"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Close</span>
             </button>
           </form>
         </div>

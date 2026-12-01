@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { getAuthToken, getStoredUser, getTabItem, setTabItem } from '../utils/tabSession';
 import { Layout, Upload, Loader2, Inbox, Trash2, Plus, Users, X, FileText, UploadCloud, File, UserCheck, DownloadCloud, Folder, Target, AlertTriangle, SearchCheck, Bug, Clock, LayoutList, Calendar, User, CornerDownLeft, MoreHorizontal, Edit2, Grid2x2, ArrowRight, CheckCircle2, List, LayoutGrid, CheckSquare, Layers, TrendingUp, ListFilter, Filter } from 'lucide-react';
 import TaskFilterPanel from './TaskFilterPanel';
 import AICopilotPanel from './AICopilotPanel';
@@ -82,8 +83,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       // Parse the stored user object from login
-      const storedUser = localStorage.getItem('pulsepm_user'); 
-      const parsed = storedUser ? JSON.parse(storedUser) : (user || null);
+      const parsed = getStoredUser() || user || null;
       if (parsed) {
         return {
           ...parsed,
@@ -141,7 +141,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
         setAllWorkspacesTasks(tasksRes.tasks);
       }
 
-      const token = localStorage.getItem('pulsepm_token');
+      const token = getAuthToken();
       const docPromises = projectList.map(p => 
         fetch(`/api/workspaces/${p.id}/docs`, { headers: { 'Authorization': `Bearer ${token}` } })
           .then(r => r.json())
@@ -186,18 +186,12 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
   }, [user?.id, overviewFilter]);
 
   const [activeView, setActiveView] = useState(() => {
-    try {
-      return localStorage.getItem('pmpulse_active_subview') || 'overall';
-    } catch {
-      return 'overall';
-    }
+    return getTabItem('pmpulse_active_subview') || 'overall';
   });
 
   useEffect(() => {
     if (activeView) {
-      try {
-        localStorage.setItem('pmpulse_active_subview', activeView);
-      } catch (e) {}
+      setTabItem('pmpulse_active_subview', activeView);
     }
   }, [activeView]);
   const [workspaceTasks, setWorkspaceTasks] = useState(() => {
@@ -997,7 +991,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
 
         // Persist to backend database
         if (selectedWorkspace?.id) {
-          const token = localStorage.getItem('pulsepm_token');
+          const token = getAuthToken();
           fetch(`/api/workspaces/${selectedWorkspace.id}/docs`, {
             method: 'POST',
             headers: {
@@ -1026,7 +1020,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     e.stopPropagation();
     setWorkspaceDocs(prev => prev.filter(doc => String(doc.id) !== String(id)));
     if (selectedWorkspace?.id) {
-      const token = localStorage.getItem('pulsepm_token');
+      const token = getAuthToken();
       fetch(`/api/workspaces/${selectedWorkspace.id}/docs/${id}`, {
         method: 'DELETE',
         headers: {
@@ -1210,7 +1204,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     const targetWsId = selectedWorkspace?.id;
     if (!targetWsId) return; 
 
-    const token = localStorage.getItem('pulsepm_token');
+    const token = getAuthToken();
 
     // Fetch Tasks with strict overwrite
     fetch(`/api/workspaces/${targetWsId}/tasks`, {
@@ -1625,7 +1619,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     setIsUploading(true);
     setUploadWarning(null);
     try {
-      const token = localStorage.getItem('pulsepm_token');
+      const token = getAuthToken();
       // Secure POST request to backend API
       const response = await fetch(`/api/workspaces/${selectedWorkspace.id}/tasks/import`, {
         method: 'POST',
@@ -1674,7 +1668,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
 
   const handleRemoveData = async () => {
     try {
-      const token = localStorage.getItem('pulsepm_token');
+      const token = getAuthToken();
       const response = await fetch(`/api/workspaces/${selectedWorkspace.id}/tasks`, {
         method: 'DELETE',
         headers: {
@@ -1722,7 +1716,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     const wsId = selectedWorkspace?.id;
     if (wsId) {
       try {
-        const token = localStorage.getItem('pulsepm_token');
+        const token = getAuthToken();
         const res = await fetch(`/api/workspaces/${wsId}/tasks`, {
           method: 'POST',
           headers: {

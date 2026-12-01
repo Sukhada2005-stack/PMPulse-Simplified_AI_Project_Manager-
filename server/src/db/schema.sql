@@ -104,6 +104,18 @@ CREATE TABLE IF NOT EXISTS project_messages (
 
 CREATE INDEX IF NOT EXISTS idx_project_messages_project ON project_messages(project_id, created_at);
 
+CREATE TABLE IF NOT EXISTS project_message_views (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    viewed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(message_id, user_id),
+    FOREIGN KEY (message_id) REFERENCES project_messages(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_project_message_views_msg ON project_message_views(message_id);
+
 CREATE TABLE IF NOT EXISTS employee_warnings (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,

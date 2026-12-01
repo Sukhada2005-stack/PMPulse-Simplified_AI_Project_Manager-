@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { getStoredUser, setStoredUser } from '../utils/tabSession';
 import {
   ArrowLeft,
   Pencil,
@@ -466,15 +467,12 @@ export default function PersonalProfile({ user, onBack }) {
         // Synchronize with AuthContext state
         updateUser({ avatar_url: base64Data });
 
-        // Synchronize with cached user in localStorage so navigation & all components update instantly
-        try {
-          const storedUser = localStorage.getItem('pulsepm_user');
-          if (storedUser) {
-            const parsed = JSON.parse(storedUser);
-            parsed.avatar_url = base64Data;
-            localStorage.setItem('pulsepm_user', JSON.stringify(parsed));
-          }
-        } catch {}
+        // Synchronize with cached user in sessionStorage so navigation & this tab update instantly
+        const parsed = getStoredUser();
+        if (parsed) {
+          parsed.avatar_url = base64Data;
+          setStoredUser(parsed);
+        }
 
         if (typeof refreshUsers === 'function') {
           refreshUsers();
@@ -497,14 +495,11 @@ export default function PersonalProfile({ user, onBack }) {
     // Synchronize with AuthContext state
     updateUser({ avatar_url: null });
 
-    try {
-      const storedUser = localStorage.getItem('pulsepm_user');
-      if (storedUser) {
-        const parsed = JSON.parse(storedUser);
-        parsed.avatar_url = null;
-        localStorage.setItem('pulsepm_user', JSON.stringify(parsed));
-      }
-    } catch {}
+    const parsed = getStoredUser();
+    if (parsed) {
+      parsed.avatar_url = null;
+      setStoredUser(parsed);
+    }
 
     if (typeof refreshUsers === 'function') {
       refreshUsers();

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { getStoredUser } from '../utils/tabSession';
 import {
   FolderGit2,
   Plus,
@@ -188,8 +189,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
   const { user } = useAuth();
   const [currentUser, setCurrentUser] = useState(() => {
     try {
-      const storedUser = localStorage.getItem('pulsepm_user'); 
-      const parsed = storedUser ? JSON.parse(storedUser) : (user || null);
+      const parsed = getStoredUser() || user || null;
       if (parsed) {
         return {
           ...parsed,

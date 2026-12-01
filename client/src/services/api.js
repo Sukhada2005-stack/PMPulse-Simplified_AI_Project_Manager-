@@ -1,7 +1,9 @@
+import { getAuthToken, clearAuthToken } from '../utils/tabSession';
+
 const API_BASE = '/api';
 
 function getHeaders() {
-  const token = localStorage.getItem('pulsepm_token');
+  const token = getAuthToken();
   const headers = {
     'Content-Type': 'application/json'
   };
@@ -26,7 +28,7 @@ async function request(endpoint, options = {}) {
     const data = await res.json();
     
     if (res.status === 401) {
-      localStorage.removeItem('pulsepm_token');
+      clearAuthToken();
       if (!options.skipSessionExpired && endpoint !== '/auth/me' && endpoint !== '/auth/login' && endpoint !== '/auth/set-permanent-password') {
         window.dispatchEvent(new CustomEvent('session_expired'));
       }
@@ -128,6 +130,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data)
     }),
+    markMessagesSeen: (projectId, messageIds) => request(`/projects/${projectId}/messages/seen`, {
+      method: 'POST',
+      body: JSON.stringify({ messageIds })
+    }),
     createWorkspaceTask: (projectId, data) => request(`/workspaces/${projectId}/tasks`, {
       method: 'POST',
       body: JSON.stringify(data)
@@ -201,7 +207,7 @@ export const api = {
       body: JSON.stringify(data)
     }),
     downloadResume: async () => {
-      const token = localStorage.getItem('pulsepm_token') || localStorage.getItem('token');
+      const token = getAuthToken();
       const response = await fetch(`${API_BASE}/profile/resume/download`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {}
       });

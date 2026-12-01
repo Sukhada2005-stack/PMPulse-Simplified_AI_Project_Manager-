@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { getAuthToken, getTabItem, setTabItem } from '../utils/tabSession';
 import confetti from 'canvas-confetti';
 import {
   CheckCircle2,
@@ -95,8 +97,38 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
   const [submissionFeedback, setSubmissionFeedback] = useState(null);
   const [showChatModal, setShowChatModal] = useState(false);
   const [selectedChatProjectId, setSelectedChatProjectId] = useState(null);
+
+  useEffect(() => {
+    setSelectedChatProjectId(null);
+  }, [propWorkspace?.id]);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [resolvedProjectId, setResolvedProjectId] = useState(null);
+  const [isCheckMembersModalOpen, setIsCheckMembersModalOpen] = useState(false);
+  const [projectTeamMembers, setProjectTeamMembers] = useState([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+
+  const openCheckMembersModal = async () => {
+    const targetProjectId = selectedWorkspace?.id || effectiveChatProjectId;
+    setIsCheckMembersModalOpen(true);
+    if (!targetProjectId) {
+      setProjectTeamMembers(selectedWorkspace?.members || []);
+      return;
+    }
+    setLoadingMembers(true);
+    try {
+      const projRes = await api.projects.getById(targetProjectId);
+      if (projRes?.project?.members) {
+        setProjectTeamMembers(projRes.project.members);
+      } else {
+        setProjectTeamMembers(selectedWorkspace?.members || []);
+      }
+    } catch (err) {
+      console.error('Failed to fetch project members:', err);
+      setProjectTeamMembers(selectedWorkspace?.members || []);
+    } finally {
+      setLoadingMembers(false);
+    }
+  };
 
   useEffect(() => {
     if (!selectedWorkspace?.id && !selectedChatProjectId && !tasks[0]?.project_id) {
@@ -172,18 +204,12 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
   }, [effectiveChatProjectId, fetchUnreadCount]);
 
   const [activeView, setActiveView] = useState(() => {
-    try {
-      return localStorage.getItem('pmpulse_employee_active_view') || 'list';
-    } catch {
-      return 'list';
-    }
+    return getTabItem('pmpulse_employee_active_view') || 'list';
   });
 
   useEffect(() => {
     if (activeView) {
-      try {
-        localStorage.setItem('pmpulse_employee_active_view', activeView);
-      } catch (e) {}
+      setTabItem('pmpulse_employee_active_view', activeView);
     }
   }, [activeView]);
 
@@ -428,7 +454,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
     const targetWsId = selectedWorkspace?.id;
     if (!targetWsId) return;
     
-    const token = localStorage.getItem('pulsepm_token');
+    const token = getAuthToken();
     fetch(`/api/workspaces/${targetWsId}/tasks`, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
@@ -508,7 +534,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
 
     if (selectedWorkspace) {
       try {
-        const token = localStorage.getItem('pulsepm_token');
+        const token = getAuthToken();
         const res = await fetch(`/api/workspaces/${selectedWorkspace.id}/tasks`, {
           method: 'POST',
           headers: {
@@ -539,7 +565,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
   useEffect(() => {
     if (!selectedWorkspace?.id) return;
     
-    const token = localStorage.getItem('pulsepm_token');
+    const token = getAuthToken();
     fetch(`/api/workspaces/${selectedWorkspace.id}/docs`, {
       headers: { 'Authorization': `Bearer ${token}` }
     })
@@ -692,7 +718,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
     
     if (selectedWorkspace) {
       try {
-        const token = localStorage.getItem('pulsepm_token');
+        const token = getAuthToken();
         const res = await fetch(`/api/workspaces/${selectedWorkspace.id}/tasks`, {
           method: 'POST',
           headers: {
@@ -987,7 +1013,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
     e.stopPropagation();
     setWorkspaceDocs(prev => prev.filter(doc => String(doc.id) !== String(id)));
     if (selectedWorkspace?.id) {
-      const token = localStorage.getItem('pulsepm_token');
+      const token = getAuthToken();
       fetch(`/api/workspaces/${selectedWorkspace.id}/docs/${id}`, {
         method: 'DELETE',
         headers: {
@@ -1486,7 +1512,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
 
         // Persist to backend database
         if (selectedWorkspace?.id) {
-          const token = localStorage.getItem('pulsepm_token');
+          const token = getAuthToken();
           fetch(`/api/workspaces/${selectedWorkspace.id}/docs`, {
             method: 'POST',
             headers: {
@@ -1685,13 +1711,18 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
             </h1>
           </div>
           
-          {/* Read-Only Member Action Buttons for UI Consistency */}
+          {/* Member Action Buttons */}
           <div className="flex items-center gap-2">
             <button className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-700 opacity-70 cursor-not-allowed" disabled>
               <Users size={16} />
               + Members
             </button>
-            <button className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-slate-300 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-700 opacity-70 cursor-not-allowed" disabled>
+            <button
+              type="button"
+              onClick={openCheckMembersModal}
+              className="flex items-center gap-2 bg-slate-900 hover:bg-slate-800 text-slate-200 px-3 py-1.5 rounded-md text-sm font-medium transition-colors border border-slate-700 cursor-pointer"
+              title="View team members in this project"
+            >
               <UserCheck size={16} />
               Check members
             </button>
@@ -3314,6 +3345,93 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
             </div>
           </div>
         </div>
+      )}
+
+      {/* Check Members Modal (Read-Only for Contributors) */}
+      {isCheckMembersModalOpen && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4"
+          style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, width: '100vw', height: '100vh', zIndex: 99999 }}
+          onClick={(e) => { if (e.target === e.currentTarget) setIsCheckMembersModalOpen(false); }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-lg shadow-xl border border-slate-200 dark:border-slate-700/50 flex flex-col max-h-[80vh] overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-700/50">
+              <div className="flex items-center gap-2">
+                <UserCheck size={18} className="text-yellow-500" />
+                <h3 className="text-lg font-semibold text-slate-900 dark:text-white">Workspace Members</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCheckMembersModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-white transition-colors"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1">
+              {loadingMembers ? (
+                <div className="text-center py-8 text-xs text-slate-500 dark:text-slate-400">
+                  Loading project team members...
+                </div>
+              ) : projectTeamMembers.length === 0 ? (
+                <div className="text-center py-8">
+                  <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mx-auto mb-3 text-slate-400">
+                    <Users size={24} />
+                  </div>
+                  <p className="text-sm font-medium text-slate-900 dark:text-white mb-1">No members assigned yet</p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">No contributors are currently listed in this project.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex justify-between items-center mb-2">
+                    <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
+                      TOTAL MEMBERS: {projectTeamMembers.length}
+                    </span>
+                  </div>
+
+                  {projectTeamMembers.map((member) => {
+                    const memberName = member.full_name || member.name || 'Member';
+                    const isSelf = Number(member.id) === Number(user?.id);
+                    const displayAvatar = (isSelf && user?.avatar_url !== undefined) ? user.avatar_url : member.avatar_url;
+                    return (
+                      <div
+                        key={member.id || member.email}
+                        className="flex items-center justify-between p-3 border border-slate-200 dark:border-slate-700/50 rounded-lg bg-slate-50 dark:bg-slate-800/30"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-yellow-500/10 text-yellow-600 dark:text-yellow-500 flex items-center justify-center text-sm font-bold uppercase shrink-0 overflow-hidden">
+                            {displayAvatar ? (
+                              <img src={displayAvatar} alt={memberName} className="w-full h-full object-cover" />
+                            ) : (
+                              memberName.charAt(0).toUpperCase()
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                              {memberName} {isSelf && <span className="text-[10px] text-yellow-600 dark:text-yellow-400 font-semibold">(You)</span>}
+                            </p>
+                            {member.email && (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{member.email}</p>
+                            )}
+                          </div>
+                        </div>
+
+                        <span className="text-[10px] px-2 py-1 rounded-full font-medium shrink-0 ml-2 bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-400 border border-purple-200 dark:border-purple-800/30">
+                          {member.role_title || member.role || 'Member'}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       {/* Role-Scoped Conversational AI Copilot */}

@@ -186,51 +186,28 @@ export const createTask = (req, res) => {
     }
 };
 
-// Get tasks assigned to current employee (with active countdown tags)
+// Get tasks assigned to current user (with active countdown tags)
 export const getMyTasks = (req, res) => {
     try {
         const userId = req.user.id;
-        const isPM = req.user.user_type === 'pm' || req.user.user_type === 'superuser';
         const todayStr = new Date().toISOString().split('T')[0];
 
-        let query;
-        let params;
-
-        if (isPM) {
-            query = `
-                SELECT DISTINCT
-                    t.*,
-                    p.title as project_title,
-                    p.status as project_status,
-                    (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ?) as total_logged_by_me,
-                    (SELECT dl.has_worked FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_submission_status,
-                    (SELECT dl.work_text FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_work_text,
-                    (SELECT dl.no_work_reason FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_no_work_reason
-                FROM tasks t
-                JOIN projects p ON t.project_id = p.id
-                LEFT JOIN task_assignees ta ON ta.task_id = t.id
-                WHERE ta.user_id = ? OR p.manager_id = ?
-                ORDER BY t.end_date ASC
-            `;
-            params = [userId, userId, todayStr, userId, todayStr, userId, todayStr, userId, userId];
-        } else {
-            query = `
-                SELECT 
-                    t.*,
-                    p.title as project_title,
-                    p.status as project_status,
-                    (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ?) as total_logged_by_me,
-                    (SELECT dl.has_worked FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_submission_status,
-                    (SELECT dl.work_text FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_work_text,
-                    (SELECT dl.no_work_reason FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_no_work_reason
-                FROM task_assignees ta
-                JOIN tasks t ON ta.task_id = t.id
-                JOIN projects p ON t.project_id = p.id
-                WHERE ta.user_id = ?
-                ORDER BY t.end_date ASC
-            `;
-            params = [userId, userId, todayStr, userId, todayStr, userId, todayStr, userId];
-        }
+        const query = `
+            SELECT DISTINCT
+                t.*,
+                p.title as project_title,
+                p.status as project_status,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ?) as total_logged_by_me,
+                (SELECT dl.has_worked FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_submission_status,
+                (SELECT dl.work_text FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_work_text,
+                (SELECT dl.no_work_reason FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.log_date = ?) as today_no_work_reason
+            FROM task_assignees ta
+            JOIN tasks t ON ta.task_id = t.id
+            JOIN projects p ON t.project_id = p.id
+            WHERE ta.user_id = ?
+            ORDER BY t.end_date ASC
+        `;
+        const params = [userId, userId, todayStr, userId, todayStr, userId, todayStr, userId];
 
         const tasks = db.prepare(query).all(...params);
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { getStoredUser, clearAuthToken } from '../utils/tabSession';
 
 export default function SessionReauthModal() {
   const [isOpen, setIsOpen] = useState(false);
@@ -13,12 +14,8 @@ export default function SessionReauthModal() {
   const { user, completeLogin, sessionExpired, logout } = useAuth();
 
   const populateEmail = () => {
-    const stored = localStorage.getItem('pulsepm_user');
-    let storedEmail = '';
-    try {
-      if (stored) storedEmail = JSON.parse(stored)?.email;
-    } catch {}
-    const finalEmail = user?.email || storedEmail || '';
+    const storedUser = getStoredUser();
+    const finalEmail = user?.email || storedUser?.email || '';
     if (finalEmail) {
       setEmail(finalEmail);
     }
@@ -28,7 +25,7 @@ export default function SessionReauthModal() {
     const handleSessionExpired = () => {
       // Only show modal if there is an active established user session
       if (!user) return;
-      localStorage.removeItem('pulsepm_token');
+      clearAuthToken();
       setIsOpen(true);
       setAuthError('');
       setPassword('');
