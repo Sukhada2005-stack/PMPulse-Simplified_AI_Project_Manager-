@@ -89,10 +89,16 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
   const dragNodeRef = useRef(null);
   const isAtBottomRef = useRef(true);
   const initialLoadDoneRef = useRef(false);
+  const lastMessageIdRef = useRef(0);
   const [isUserScrolledUp, setIsUserScrolledUp] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [dragPosition, setDragPosition] = useState({ x: 0, y: 0 });
   const [infoMessageId, setInfoMessageId] = useState(null);
+  const infoMessageIdRef = useRef(null);
+
+  useEffect(() => {
+    infoMessageIdRef.current = infoMessageId;
+  }, [infoMessageId]);
 
   const infoMessage = messages.find(m => m.id === infoMessageId && Number(m.user_id) === Number(user?.id)) || null;
 
@@ -139,44 +145,75 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
     loadProjects();
   }, [projectList, activeProjectId]);
 
-  // Reset scroll & drawer state when active project changes
+  // Reset scroll, incremental cursor & drawer state when active project changes
   useEffect(() => {
     initialLoadDoneRef.current = false;
+    lastMessageIdRef.current = 0;
     isAtBottomRef.current = true;
     setIsUserScrolledUp(false);
     setInfoMessageId(null);
   }, [activeProjectId]);
 
-  // Load chat messages and poll
-  const loadMessages = async (showSpinner = false) => {
+  // Load chat messages (full on initial open, incremental delta ?afterId= on polls)
+  const loadMessages = async (showSpinner = false, forceFull = false) => {
     if (!activeProjectId) return;
     if (showSpinner) setLoading(true);
     try {
-      const res = await api.projects.getMessages(activeProjectId);
-      setProjectData(res.project);
-      setMembers(res.members || []);
+      const afterId = !forceFull && lastMessageIdRef.current > 0 ? lastMessageIdRef.current : 0;
+      const activeInfoId = infoMessageIdRef.current;
+      const res = await api.projects.getMessages(
+        activeProjectId,
+        afterId > 0 ? { afterId, infoMessageId: activeInfoId } : {}
+      );
       const msgs = res.messages || [];
-      setMessages(msgs);
 
-      // WhatsApp mechanism: Mark messages as reviewed by the active user while viewing this chat
-      if (msgs.length > 0 && user?.id) {
-        const maxId = Math.max(...msgs.map(m => m.id || 0));
-        if (maxId > 0) {
-          localStorage.setItem(`pmpulse_chat_last_read_${user.id}_${activeProjectId}`, String(maxId));
-          window.dispatchEvent(new CustomEvent('pmpulse_chat_read', {
-            detail: { projectId: activeProjectId, lastMessageId: maxId }
-          }));
+      if (res?.is_incremental) {
+        if (msgs.length > 0 || (activeInfoId && Array.isArray(res.info_viewed_by))) {
+          setMessages(prev => {
+            let next = prev;
+            if (msgs.length > 0) {
+              const existingIds = new Set(prev.map(m => m.id));
+              const appended = msgs.filter(m => !existingIds.has(m.id));
+              if (appended.length > 0) {
+                next = [...prev, ...appended];
+              }
+            }
+            if (activeInfoId && Array.isArray(res.info_viewed_by)) {
+              next = next.map(m => (m.id === activeInfoId ? { ...m, viewed_by: res.info_viewed_by } : m));
+            }
+            return next;
+          });
         }
+      } else {
+        setProjectData(res.project);
+        setMembers(res.members || []);
+        setMessages(msgs);
+      }
 
-        const unseenIds = msgs
-          .filter(m => Number(m.user_id) !== Number(user.id) && !m.has_viewed)
-          .map(m => m.id)
-          .filter(Boolean);
+      // WhatsApp mechanism: Mark newly received messages as reviewed by the active user
+      if (msgs.length > 0) {
+        const maxId = Math.max(...msgs.map(m => m.id || 0));
+        if (maxId > lastMessageIdRef.current) {
+          lastMessageIdRef.current = maxId;
+        }
+        if (user?.id) {
+          if (maxId > 0) {
+            localStorage.setItem(`pmpulse_chat_last_read_${user.id}_${activeProjectId}`, String(maxId));
+            window.dispatchEvent(new CustomEvent('pmpulse_chat_read', {
+              detail: { projectId: activeProjectId, lastMessageId: maxId }
+            }));
+          }
 
-        if (unseenIds.length > 0) {
-          const unseenSet = new Set(unseenIds);
-          setMessages(prev => prev.map(m => (unseenSet.has(m.id) ? { ...m, has_viewed: true } : m)));
-          api.projects.markMessagesSeen(activeProjectId, unseenIds).catch(() => {});
+          const unseenIds = msgs
+            .filter(m => Number(m.user_id) !== Number(user.id) && !m.has_viewed)
+            .map(m => m.id)
+            .filter(Boolean);
+
+          if (unseenIds.length > 0) {
+            const unseenSet = new Set(unseenIds);
+            setMessages(prev => prev.map(m => (unseenSet.has(m.id) ? { ...m, has_viewed: true } : m)));
+            api.projects.markMessagesSeen(activeProjectId, unseenIds).catch(() => {});
+          }
         }
       }
     } catch (err) {
@@ -202,12 +239,25 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
   }, [messages, user?.id, activeProjectId]);
 
   useEffect(() => {
-    loadMessages(true);
-    // Real-time polling every 3.5 seconds
+    loadMessages(true, true);
+    // Incremental delta polling every 3.5 seconds while tab is visible
     const interval = setInterval(() => {
-      loadMessages(false);
+      if (document.visibilityState === 'visible') {
+        loadMessages(false);
+      }
     }, 3500);
-    return () => clearInterval(interval);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        loadMessages(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, [activeProjectId]);
 
   // Track scroll position: pause auto-scroll if user scrolled up >50px from bottom
@@ -260,7 +310,10 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
         message_type: 'text'
       });
       if (res?.message) {
-        setMessages(prev => [...prev, res.message]);
+        if (res.message.id > lastMessageIdRef.current) {
+          lastMessageIdRef.current = res.message.id;
+        }
+        setMessages(prev => (prev.some(m => m.id === res.message.id) ? prev : [...prev, res.message]));
         if (user?.id) {
           localStorage.setItem(`pmpulse_chat_last_read_${user.id}_${activeProjectId}`, String(res.message.id));
           window.dispatchEvent(new CustomEvent('pmpulse_chat_read', {
@@ -305,7 +358,10 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
       });
 
       if (res?.message) {
-        setMessages(prev => [...prev, res.message]);
+        if (res.message.id > lastMessageIdRef.current) {
+          lastMessageIdRef.current = res.message.id;
+        }
+        setMessages(prev => (prev.some(m => m.id === res.message.id) ? prev : [...prev, res.message]));
         if (user?.id) {
           localStorage.setItem(`pmpulse_chat_last_read_${user.id}_${activeProjectId}`, String(res.message.id));
           window.dispatchEvent(new CustomEvent('pmpulse_chat_read', {
@@ -525,7 +581,10 @@ export default function ProjectChatModal({ projectId, projects = [], onClose }) 
                               type="button"
                               onClick={() => {
                                 setShowMeetingModal(false);
-                                setInfoMessageId(prev => (prev === msg.id ? null : msg.id));
+                                const nextId = infoMessageId === msg.id ? null : msg.id;
+                                infoMessageIdRef.current = nextId;
+                                setInfoMessageId(nextId);
+                                if (nextId) loadMessages(false);
                               }}
                               className={`p-1 rounded-full transition-colors ${
                                 infoMessageId === msg.id

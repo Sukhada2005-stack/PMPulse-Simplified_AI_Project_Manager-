@@ -44,45 +44,46 @@ export default function CalendarMatrix({ selectedProjectId, onSelectProject, onN
     ? Number(currentProjectId)
     : (projects[0]?.id || null);
 
-  // WhatsApp-style: Count unreviewed messages from other contributors/team members
+  // Lightweight unread count polling (paused when chat modal is open or browser tab is hidden)
   const fetchUnreadCount = useCallback(async () => {
-    if (!effectiveChatProjectId || !user?.id) return;
+    if (!effectiveChatProjectId || !user?.id || showChatModal) return;
     try {
-      const res = await api.projects.getMessages(effectiveChatProjectId);
-      const msgs = res.messages || [];
       const storageKey = `pmpulse_chat_last_read_${user.id}_${effectiveChatProjectId}`;
       const savedLastRead = localStorage.getItem(storageKey);
-
-      // If user currently has the chat modal open, mark everything read
-      if (showChatModal) {
-        if (msgs.length > 0) {
-          const maxId = Math.max(...msgs.map(m => m.id || 0));
-          if (maxId > 0) localStorage.setItem(storageKey, String(maxId));
-        }
-        setUnreadChatCount(0);
-        return;
-      }
-
-      if (savedLastRead !== null) {
-        const lastReadId = parseInt(savedLastRead, 10) || 0;
-        const unread = msgs.filter(m => m.user_id !== user.id && (m.id || 0) > lastReadId).length;
-        setUnreadChatCount(unread);
-      } else {
-        // If never opened before, count unreviewed messages from other contributors
-        const unread = msgs.filter(m => m.user_id !== user.id).length;
-        setUnreadChatCount(unread);
-      }
+      const lastReadId = savedLastRead !== null ? (parseInt(savedLastRead, 10) || 0) : 0;
+      const res = await api.projects.getUnreadCount(effectiveChatProjectId, lastReadId);
+      setUnreadChatCount(res?.unread_count || 0);
     } catch {
       // Quietly ignore network/polling errors
     }
   }, [effectiveChatProjectId, user?.id, showChatModal]);
 
-  // Polling for unread messages (every 3.5s)
+  // Polling for unread messages (every 3.5s while modal closed and tab visible)
   useEffect(() => {
+    if (showChatModal) {
+      setUnreadChatCount(0);
+      return;
+    }
+
     fetchUnreadCount();
-    const interval = setInterval(fetchUnreadCount, 3500);
-    return () => clearInterval(interval);
-  }, [fetchUnreadCount]);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchUnreadCount();
+      }
+    }, 3500);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchUnreadCount();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [fetchUnreadCount, showChatModal]);
 
   // Listen for real-time chat read and new message broadcast events
   useEffect(() => {
@@ -453,16 +454,6 @@ export default function CalendarMatrix({ selectedProjectId, onSelectProject, onN
                 onClick={() => {
                   setShowChatModal(true);
                   setUnreadChatCount(0);
-                  if (user?.id && effectiveChatProjectId) {
-                    const storageKey = `pmpulse_chat_last_read_${user.id}_${effectiveChatProjectId}`;
-                    api.projects.getMessages(effectiveChatProjectId).then(res => {
-                      const msgs = res?.messages || [];
-                      if (msgs.length > 0) {
-                        const maxId = Math.max(...msgs.map(m => m.id || 0));
-                        if (maxId > 0) localStorage.setItem(storageKey, String(maxId));
-                      }
-                    }).catch(() => {});
-                  }
                 }}
                 className="relative flex items-center gap-2 bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-700 px-3 py-1.5 rounded-md text-sm font-medium transition-colors shadow-sm"
                 title="Open Project Team Chat & Meeting Scheduler"

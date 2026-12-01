@@ -37,11 +37,66 @@ const toIsoUtc = (ts) => {
     return str;
 };
 
-// Get all messages for a specific project
+const parseMetadata = (raw) => {
+    if (!raw) return null;
+    try {
+        return typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch {
+        return null;
+    }
+};
+
+const mapViewRow = (v) => ({
+    user_id: v.user_id,
+    full_name: v.full_name,
+    role_title: v.role_title,
+    avatar_url: v.avatar_url,
+    user_type: v.user_type,
+    viewed_at: toIsoUtc(v.viewed_at)
+});
+
+// Lightweight unread message count for dashboard badge polling
+export const getProjectUnreadCount = (req, res) => {
+    try {
+        const projectId = parseInt(req.params.id, 10);
+        const userId = Number(req.user?.id);
+        const lastReadId = Math.max(0, parseInt(req.query.lastReadId, 10) || 0);
+
+        if (!projectId) {
+            return res.status(400).json({ error: 'Valid Project ID is required' });
+        }
+
+        const project = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+        if (!project) {
+            return res.status(404).json({ error: 'Project not found' });
+        }
+
+        const stats = db.prepare(`
+            SELECT
+                COUNT(*) as unread_count,
+                COALESCE(MAX(id), 0) as latest_message_id
+            FROM project_messages
+            WHERE project_id = ? AND user_id != ? AND id > ?
+        `).get(projectId, userId, lastReadId);
+
+        res.json({
+            unread_count: stats?.unread_count || 0,
+            latest_message_id: stats?.latest_message_id || 0
+        });
+    } catch (err) {
+        console.error('getProjectUnreadCount error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+// Get all messages (or incremental delta after afterId) for a specific project
 export const getProjectMessages = (req, res) => {
     try {
         const projectId = parseInt(req.params.id, 10);
         const requesterId = Number(req.user?.id);
+        const afterId = Math.max(0, parseInt(req.query.afterId, 10) || 0);
+        const infoMessageId = Math.max(0, parseInt(req.query.infoMessageId, 10) || 0);
+
         if (!projectId) {
             return res.status(400).json({ error: 'Valid Project ID is required' });
         }
@@ -68,12 +123,12 @@ export const getProjectMessages = (req, res) => {
             FROM project_messages pm
             JOIN users u ON pm.user_id = u.id
             LEFT JOIN user_profiles up ON up.user_id = u.id
-            WHERE pm.project_id = ?
+            WHERE pm.project_id = ? AND pm.id > ?
             ORDER BY pm.created_at ASC, pm.id ASC
-        `).all(projectId);
+        `).all(projectId, afterId);
 
-        // Fetch read-receipt views for all messages in this project (excluding self-views)
-        const views = db.prepare(`
+        // Fetch read-receipt views scoped to returned messages (excluding self-views)
+        const views = messages.length > 0 ? db.prepare(`
             SELECT
                 pmv.message_id,
                 pmv.user_id,
@@ -86,9 +141,9 @@ export const getProjectMessages = (req, res) => {
             JOIN project_messages pm ON pmv.message_id = pm.id
             JOIN users u ON pmv.user_id = u.id
             LEFT JOIN user_profiles up ON up.user_id = u.id
-            WHERE pm.project_id = ? AND pmv.user_id != pm.user_id
+            WHERE pm.project_id = ? AND pm.id > ? AND pmv.user_id != pm.user_id
             ORDER BY pmv.viewed_at ASC, pmv.id ASC
-        `).all(projectId);
+        `).all(projectId, afterId) : [];
 
         const viewsByMessage = new Map();
         const seenByRequester = new Set();
@@ -99,37 +154,52 @@ export const getProjectMessages = (req, res) => {
             if (!viewsByMessage.has(v.message_id)) {
                 viewsByMessage.set(v.message_id, []);
             }
-            viewsByMessage.get(v.message_id).push({
-                user_id: v.user_id,
-                full_name: v.full_name,
-                role_title: v.role_title,
-                avatar_url: v.avatar_url,
-                user_type: v.user_type,
-                viewed_at: toIsoUtc(v.viewed_at)
-            });
+            viewsByMessage.get(v.message_id).push(mapViewRow(v));
         }
 
         // Parse metadata if present; expose viewed_by strictly to each message's sender
         const parsedMessages = messages.map(m => {
-            let meta = null;
-            if (m.metadata) {
-                try {
-                    meta = typeof m.metadata === 'string' ? JSON.parse(m.metadata) : m.metadata;
-                } catch {
-                    meta = null;
-                }
-            }
             const isSender = Number(m.user_id) === requesterId;
             return {
                 ...m,
                 created_at: toIsoUtc(m.created_at),
-                metadata: meta,
+                metadata: parseMetadata(m.metadata),
                 has_viewed: isSender || seenByRequester.has(m.id),
                 viewed_by: isSender ? (viewsByMessage.get(m.id) || []) : []
             };
         });
 
-        // Also fetch project members for context
+        // Incremental poll response: return only new messages (+ optional live viewers for open "i" drawer)
+        if (afterId > 0) {
+            const responsePayload = {
+                is_incremental: true,
+                messages: parsedMessages
+            };
+
+            if (infoMessageId > 0) {
+                const infoViews = db.prepare(`
+                    SELECT
+                        pmv.message_id,
+                        pmv.user_id,
+                        pmv.viewed_at,
+                        u.full_name,
+                        u.role_title,
+                        COALESCE(NULLIF(up.avatar_url, ''), NULLIF(u.avatar_url, '')) as avatar_url,
+                        u.user_type
+                    FROM project_message_views pmv
+                    JOIN project_messages pm ON pmv.message_id = pm.id
+                    JOIN users u ON pmv.user_id = u.id
+                    LEFT JOIN user_profiles up ON up.user_id = u.id
+                    WHERE pm.id = ? AND pm.project_id = ? AND pm.user_id = ? AND pmv.user_id != pm.user_id
+                    ORDER BY pmv.viewed_at ASC, pmv.id ASC
+                `).all(infoMessageId, projectId, requesterId);
+                responsePayload.info_viewed_by = infoViews.map(mapViewRow);
+            }
+
+            return res.json(responsePayload);
+        }
+
+        // Full load: also fetch project members for context
         const members = db.prepare(`
             SELECT u.id, u.full_name, u.role_title, COALESCE(NULLIF(up.avatar_url, ''), NULLIF(u.avatar_url, '')) as avatar_url, u.user_type
             FROM project_members pmem

@@ -143,45 +143,46 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
 
   const effectiveChatProjectId = selectedChatProjectId || selectedWorkspace?.id || tasks[0]?.project_id || resolvedProjectId || null;
 
-  // WhatsApp-style: Count unreviewed messages from other contributors / PM in project chat
+  // Lightweight unread count polling (paused when chat modal is open or browser tab is hidden)
   const fetchUnreadCount = useCallback(async () => {
-    if (!effectiveChatProjectId || !user?.id) return;
+    if (!effectiveChatProjectId || !user?.id || showChatModal) return;
     try {
-      const res = await api.projects.getMessages(effectiveChatProjectId);
-      const msgs = res.messages || [];
       const storageKey = `pmpulse_chat_last_read_${user.id}_${effectiveChatProjectId}`;
       const savedLastRead = localStorage.getItem(storageKey);
-
-      // If user currently has the chat modal open, mark everything read
-      if (showChatModal) {
-        if (msgs.length > 0) {
-          const maxId = Math.max(...msgs.map(m => m.id || 0));
-          if (maxId > 0) localStorage.setItem(storageKey, String(maxId));
-        }
-        setUnreadChatCount(0);
-        return;
-      }
-
-      if (savedLastRead !== null) {
-        const lastReadId = parseInt(savedLastRead, 10) || 0;
-        const unread = msgs.filter(m => m.user_id !== user.id && (m.id || 0) > lastReadId).length;
-        setUnreadChatCount(unread);
-      } else {
-        // If never opened before, count unreviewed messages from others
-        const unread = msgs.filter(m => m.user_id !== user.id).length;
-        setUnreadChatCount(unread);
-      }
+      const lastReadId = savedLastRead !== null ? (parseInt(savedLastRead, 10) || 0) : 0;
+      const res = await api.projects.getUnreadCount(effectiveChatProjectId, lastReadId);
+      setUnreadChatCount(res?.unread_count || 0);
     } catch {
       // Quietly ignore network/polling errors
     }
   }, [effectiveChatProjectId, user?.id, showChatModal]);
 
-  // Polling for unread messages (every 3.5s)
+  // Polling for unread messages (every 3.5s while modal closed and tab visible)
   useEffect(() => {
+    if (showChatModal) {
+      setUnreadChatCount(0);
+      return;
+    }
+
     fetchUnreadCount();
-    const interval = setInterval(fetchUnreadCount, 3500);
-    return () => clearInterval(interval);
-  }, [fetchUnreadCount]);
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchUnreadCount();
+      }
+    }, 3500);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        fetchUnreadCount();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [fetchUnreadCount, showChatModal]);
 
   // Listen for real-time chat read and new message broadcast events
   useEffect(() => {
@@ -1662,16 +1663,6 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
                 setSelectedChatProjectId(targetId);
                 setShowChatModal(true);
                 setUnreadChatCount(0);
-                if (user?.id && targetId) {
-                  const storageKey = `pmpulse_chat_last_read_${user.id}_${targetId}`;
-                  api.projects.getMessages(targetId).then(res => {
-                    const msgs = res?.messages || [];
-                    if (msgs.length > 0) {
-                      const maxId = Math.max(...msgs.map(m => m.id || 0));
-                      if (maxId > 0) localStorage.setItem(storageKey, String(maxId));
-                    }
-                  }).catch(() => {});
-                }
               }}
               className="relative btn-secondary text-[var(--acube-gold)] hover:bg-[#2a2824] border-[#333] text-xs font-bold"
               style={{ background: 'var(--table-th-bg)' }}

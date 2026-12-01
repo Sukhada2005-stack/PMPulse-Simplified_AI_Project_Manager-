@@ -125,7 +125,14 @@ export const api = {
     removeMember: (projectId, userId) => request(`/projects/${projectId}/members/${userId}`, {
       method: 'DELETE'
     }),
-    getMessages: (projectId) => request(`/projects/${projectId}/messages`),
+    getMessages: (projectId, options = {}) => {
+      const params = new URLSearchParams();
+      if (options.afterId > 0) params.append('afterId', String(options.afterId));
+      if (options.infoMessageId > 0) params.append('infoMessageId', String(options.infoMessageId));
+      const query = params.toString() ? `?${params.toString()}` : '';
+      return request(`/projects/${projectId}/messages${query}`);
+    },
+    getUnreadCount: (projectId, lastReadId = 0) => request(`/projects/${projectId}/messages/unread-count?lastReadId=${encodeURIComponent(lastReadId)}`),
     sendMessage: (projectId, data) => request(`/projects/${projectId}/messages`, {
       method: 'POST',
       body: JSON.stringify(data)
