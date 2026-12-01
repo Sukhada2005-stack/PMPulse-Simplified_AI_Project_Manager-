@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   ArrowLeft,
   FolderGit2,
@@ -10,6 +10,12 @@ import {
   Clock,
   AlertTriangle,
   Mail,
+  Activity,
+  CheckCircle2,
+  Flame,
+  Layers,
+  UserX,
+  RefreshCw,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { PriorityBadge, CategoryBadge } from './OtherWorkspaces';
@@ -75,6 +81,250 @@ const parseDate = (val) => {
 };
 
 const DONE_SET = new Set(['Done', 'Completed', 'Remove', 'completed', 'archived', 'Archived', 'Complete']);
+const COMPLETION_LOWER_SET = new Set(['done', 'completed', 'complete', 'closed', 'finished']);
+const DONE_LOWER_SET = new Set(['done', 'completed', 'complete', 'closed', 'finished', 'archived', 'remove']);
+
+const normalizeTaskTitle = (str) => {
+  if (!str) return '';
+  return String(str)
+    .trim()
+    .replace(/[\u2010-\u2015]/g, '-')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/\s+/g, ' ')
+    .toLowerCase();
+};
+
+const getTaskTitleText = (t) =>
+  t?.title || t?.['Issue / Task / Enhancement'] || t?.task || t?.taskName || t?.description || '';
+
+const getTaskDueValue = (t) => {
+  if (!t) return null;
+  if (t.dueDate && t.dueDate !== '—') return t.dueDate;
+  if (t.due_date && t.due_date !== '—') return t.due_date;
+  if (t['Completed'] && t['Completed'] !== '—') return t['Completed'];
+  return null;
+};
+
+const getTaskKeyValue = (t) => {
+  const k = t?.key ?? t?.task_key;
+  return k != null && String(k).trim() !== '' ? String(k).trim().toLowerCase() : '';
+};
+
+const buildCanonicalProjectTasks = (proj) => {
+  const wsId = proj?.id;
+  const rawDbTasks = Array.isArray(proj?.tasks) ? proj.tasks : [];
+
+  const localWorkspaceTasks = wsId != null ? getSafeStorage(`pmpulse_workspaceTasks_${wsId}`, []) : [];
+  const localListTasks = wsId != null ? getSafeStorage(`pmpulse_listTasks_${wsId}`, []) : [];
+  const localBoardTasks = wsId != null ? getSafeStorage(`pmpulse_boardTasks_${wsId}`, []) : [];
+  const localSprintTasks = wsId != null ? getSafeStorage(`pmpulse_sprintBacklogTasks_${wsId}`, []) : [];
+  const localBoardBacklogTasks = wsId != null ? getSafeStorage(`pmpulse_boardBacklogTasks_${wsId}`, []) : [];
+
+  // Deduplicate ordered local buckets so active/backlog edits take precedence over cached workspaceTasks
+  const dedupeLocal = (arr) => {
+    const seenIds = new Set();
+    const seenKeys = new Set();
+    const seenTitles = new Set();
+    const result = [];
+    (arr || []).forEach(t => {
+      if (!t) return;
+      const tid = t.id != null ? String(t.id) : '';
+      const tkey = getTaskKeyValue(t);
+      const ttitle = normalizeTaskTitle(getTaskTitleText(t));
+      if ((tid && seenIds.has(tid)) || (tkey && seenKeys.has(tkey)) || (ttitle && seenTitles.has(ttitle))) {
+        return;
+      }
+      if (tid) seenIds.add(tid);
+      if (tkey) seenKeys.add(tkey);
+      if (ttitle) seenTitles.add(ttitle);
+      result.push(t);
+    });
+    return result;
+  };
+
+  const orderedLocalTasks = dedupeLocal([
+    ...localListTasks,
+    ...localBoardTasks,
+    ...localSprintTasks,
+    ...localBoardBacklogTasks,
+    ...localWorkspaceTasks,
+  ]);
+
+  const localTaskMap = new Map();
+  orderedLocalTasks.forEach(t => {
+    if (t.id != null) localTaskMap.set(String(t.id), t);
+    const tkey = getTaskKeyValue(t);
+    if (tkey) localTaskMap.set(`key:${tkey}`, t);
+    const ttitle = normalizeTaskTitle(getTaskTitleText(t));
+    if (ttitle) localTaskMap.set(`title:${ttitle}`, t);
+  });
+
+  const mergeTask = (task) => {
+    const tkey = getTaskKeyValue(task);
+    const ttitle = normalizeTaskTitle(getTaskTitleText(task));
+    const local =
+      (task.id != null ? localTaskMap.get(String(task.id)) : null) ||
+      (tkey ? localTaskMap.get(`key:${tkey}`) : null) ||
+      (ttitle ? localTaskMap.get(`title:${ttitle}`) : null);
+
+    const merged = local ? { ...task, ...local } : { ...task };
+
+    // Preserve DB assignees if local copy has no explicit assignee field
+    const hasLocalAssignee =
+      local &&
+      (local.assignee !== undefined ||
+        local['Responsible'] !== undefined ||
+        local.assignee_id !== undefined ||
+        local.user_id !== undefined);
+    if (!hasLocalAssignee) {
+      if (task.assignees) merged.assignees = task.assignees;
+      if (task.assignee) merged.assignee = task.assignee;
+      if (task.assignee_id != null) merged.assignee_id = task.assignee_id;
+    }
+
+    const due = getTaskDueValue(merged);
+    const prio = merged.priority || merged['Priority'] || 'Medium';
+    const stat = merged.status || merged['Status'] || 'To Do';
+
+    return {
+      ...merged,
+      dueDate: due,
+      priority: prio,
+      status: stat,
+    };
+  };
+
+  const fullTasks = [];
+  const seenIds = new Set();
+  const seenKeys = new Set();
+  const seenTitles = new Set();
+
+  const registerTask = (t) => {
+    if (t.id != null) seenIds.add(String(t.id));
+    if (t.serverId != null) seenIds.add(String(t.serverId));
+    const tkey = getTaskKeyValue(t);
+    if (tkey) seenKeys.add(tkey);
+    const ttitle = normalizeTaskTitle(getTaskTitleText(t));
+    if (ttitle) seenTitles.add(ttitle);
+    fullTasks.push(t);
+  };
+
+  rawDbTasks.forEach(t => {
+    if (!t) return;
+    registerTask(mergeTask(t));
+  });
+
+  orderedLocalTasks.forEach(t => {
+    if (!t) return;
+    const tid = t.id != null ? String(t.id) : '';
+    const tkey = getTaskKeyValue(t);
+    const ttitle = normalizeTaskTitle(getTaskTitleText(t));
+    if ((tid && seenIds.has(tid)) || (tkey && seenKeys.has(tkey)) || (ttitle && seenTitles.has(ttitle))) {
+      return;
+    }
+    registerTask(mergeTask(t));
+  });
+
+  const combinedBacklog = dedupeLocal([...localSprintTasks, ...localBoardBacklogTasks]);
+  const backlogIds = new Set();
+  const backlogKeys = new Set();
+  const backlogTitles = new Set();
+  combinedBacklog.forEach(t => {
+    if (t.id != null) backlogIds.add(String(t.id));
+    if (t.serverId != null) backlogIds.add(String(t.serverId));
+    const k = getTaskKeyValue(t);
+    if (k) backlogKeys.add(k);
+    const title = normalizeTaskTitle(getTaskTitleText(t));
+    if (title) backlogTitles.add(title);
+  });
+
+  return {
+    fullTasks,
+    backlogIds,
+    backlogKeys,
+    backlogTitles,
+  };
+};
+
+const isTaskUnassigned = (task) => {
+  if (!task) return true;
+  if (Array.isArray(task.assignees) && task.assignees.length > 0) return false;
+  if (task.assignee_id != null && String(task.assignee_id).trim() !== '') return false;
+  if (task.user_id != null && String(task.user_id).trim() !== '') return false;
+  const raw = task.assignee || task['Responsible'] || task['Added by'];
+  if (!raw) return true;
+  const norm = String(raw).trim().toLowerCase();
+  return norm === '' || norm === 'unassigned';
+};
+
+const HEALTH_METRICS = [
+  {
+    id: 'completion',
+    label: 'Completion %',
+    shortDesc: 'Tasks marked Done / Completed across the project',
+    guidance: 'Higher is better',
+    goodLow: false,
+    icon: CheckCircle2,
+    strokeStart: '#2563eb',
+    strokeEnd: '#93c5fd',
+    glowPrimary: 'rgba(59, 130, 246, 0.9)',
+    glowSecondary: 'rgba(96, 165, 250, 0.55)',
+    accentHex: '#60a5fa',
+  },
+  {
+    id: 'overdue',
+    label: 'Overdue Rate',
+    shortDesc: 'Past-due incomplete tasks relative to total project tasks',
+    guidance: 'Lower is better',
+    goodLow: true,
+    icon: Clock,
+    strokeStart: '#e11d48',
+    strokeEnd: '#fda4af',
+    glowPrimary: 'rgba(244, 63, 94, 0.9)',
+    glowSecondary: 'rgba(251, 113, 133, 0.5)',
+    accentHex: '#fb7185',
+  },
+  {
+    id: 'escalated',
+    label: 'Escalated Share',
+    shortDesc: 'Share of High / Highest / Critical priority tasks',
+    guidance: 'Lower indicates balanced distribution',
+    goodLow: true,
+    icon: Flame,
+    strokeStart: '#d97706',
+    strokeEnd: '#fde68a',
+    glowPrimary: 'rgba(245, 158, 11, 0.9)',
+    glowSecondary: 'rgba(251, 191, 36, 0.5)',
+    accentHex: '#fbbf24',
+  },
+  {
+    id: 'backlog',
+    label: 'Backlog Share',
+    shortDesc: 'Tasks in Backlog List or Backlog Board out of all project tasks',
+    guidance: 'Lower shows faster backlog burn-down',
+    goodLow: true,
+    icon: Layers,
+    strokeStart: '#9333ea',
+    strokeEnd: '#e9d5ff',
+    glowPrimary: 'rgba(168, 85, 247, 0.9)',
+    glowSecondary: 'rgba(192, 132, 252, 0.5)',
+    accentHex: '#c084fc',
+  },
+  {
+    id: 'unassigned',
+    label: 'Unassigned %',
+    shortDesc: 'Tasks without an assigned owner in the project',
+    guidance: 'Lower indicates clear ownership',
+    goodLow: true,
+    icon: UserX,
+    strokeStart: '#0891b2',
+    strokeEnd: '#a5f3fc',
+    glowPrimary: 'rgba(6, 182, 212, 0.9)',
+    glowSecondary: 'rgba(34, 211, 238, 0.5)',
+    accentHex: '#22d3ee',
+  },
+];
 
 const isHighPriority = (task) => {
   if (task.is_escalated || task.escalated || task.isEscalated) return true;
@@ -101,7 +351,11 @@ export default function PMDetailsPage({ pm, onBack }) {
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingWorkforce, setLoadingWorkforce] = useState(true);
-  const [activeTable, setActiveTable] = useState(null); // 'projects' | 'overdue' | 'workforce' | null
+  const [activeTable, setActiveTable] = useState(null); // 'projects' | 'overdue' | 'workforce' | 'health' | null
+  const [selectedHealthProjectId, setSelectedHealthProjectId] = useState(null);
+  const [activeHealthMetric, setActiveHealthMetric] = useState('completion');
+  const [refreshingHealth, setRefreshingHealth] = useState(false);
+  const [healthTick, setHealthTick] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -121,8 +375,16 @@ export default function PMDetailsPage({ pm, onBack }) {
           })
         ]);
         if (isMounted) {
-          setProjects(projRes.projects || []);
+          const loadedProjects = projRes.projects || [];
+          setProjects(loadedProjects);
           setEmployees(workRes.employees || []);
+          if (loadedProjects.length > 0) {
+            setSelectedHealthProjectId(prev =>
+              prev && loadedProjects.some(p => String(p.id) === String(prev))
+                ? prev
+                : loadedProjects[0].id
+            );
+          }
         }
       } catch (err) {
         console.error('Failed to fetch PM details data:', err);
@@ -138,6 +400,33 @@ export default function PMDetailsPage({ pm, onBack }) {
     return () => {
       isMounted = false;
     };
+  }, [pm?.id]);
+
+  // Listen for cross-tab localStorage updates while inspecting project health
+  useEffect(() => {
+    const handleStorage = (e) => {
+      if (e.key && e.key.startsWith('pmpulse_')) {
+        setHealthTick(t => t + 1);
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
+
+  const refreshHealthMetrics = useCallback(async () => {
+    if (!pm?.id) return;
+    try {
+      setRefreshingHealth(true);
+      const projRes = await api.pms.getProjects(pm.id);
+      if (projRes && Array.isArray(projRes.projects)) {
+        setProjects(projRes.projects);
+      }
+      setHealthTick(t => t + 1);
+    } catch (err) {
+      console.error('Failed to refresh live project health data:', err);
+    } finally {
+      setRefreshingHealth(false);
+    }
   }, [pm?.id]);
 
   // Reconcile and calculate total active tasks assigned to an employee across all projects (matching WorkforceDirectory mechanism)
@@ -231,112 +520,130 @@ export default function PMDetailsPage({ pm, onBack }) {
     return Math.max(dbCount, storageActiveCount);
   };
 
-  /* ── Overdue Tasks per Project & Total Calculation ── */
-  const projectOverdueData = useMemo(() => {
+  /* ── Overdue & Health Calculations per Project (canonical DB + localStorage reconciliation) ── */
+  const projectAnalyticsData = useMemo(() => {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
-    const dedupeById = (arr) => {
-      const seen = new Map();
-      (arr || []).forEach(t => {
-        if (!t) return;
-        const key = String(t.id ?? t.key ?? t.title ?? t['Issue / Task / Enhancement'] ?? Math.random());
-        if (!seen.has(key)) seen.set(key, t);
-      });
-      return Array.from(seen.values());
-    };
-
     return projects.map(proj => {
-      const wsId = proj.id;
-
-      // 1. Database tasks returned with project
-      const rawDbTasks = Array.isArray(proj.tasks) ? proj.tasks : [];
-
-      // 2. Local storage tasks from board view, list view, backlog, and workspace
-      const localWorkspaceTasks = getSafeStorage(`pmpulse_workspaceTasks_${wsId}`, []);
-      const localListTasks = getSafeStorage(`pmpulse_listTasks_${wsId}`, []);
-      const localBoardTasks = getSafeStorage(`pmpulse_boardTasks_${wsId}`, []);
-      const localSprintTasks = getSafeStorage(`pmpulse_sprintBacklogTasks_${wsId}`, []);
-      const localBoardBacklogTasks = getSafeStorage(`pmpulse_boardBacklogTasks_${wsId}`, []);
-
-      const allLocalTasks = dedupeById([
-        ...localWorkspaceTasks,
-        ...localListTasks,
-        ...localBoardTasks,
-        ...localSprintTasks,
-        ...localBoardBacklogTasks
-      ]);
-
-      const localTaskMap = new Map();
-      allLocalTasks.forEach(t => {
-        if (t.id != null) localTaskMap.set(String(t.id), t);
-        if (t.key != null) localTaskMap.set(String(t.key), t);
-        const titleKey = (t.title || t['Issue / Task / Enhancement'] || t.task || t.taskName || t.description || '').toLowerCase().trim();
-        if (titleKey) localTaskMap.set(titleKey, t);
-      });
-
-      const mergeTask = (task) => {
-        const titleKey = (task.title || task['Issue / Task / Enhancement'] || task.task || task.taskName || task.description || '').toLowerCase().trim();
-        const local = localTaskMap.get(String(task.id)) ||
-                      (task.key ? localTaskMap.get(String(task.key)) : null) ||
-                      (titleKey ? localTaskMap.get(titleKey) : null);
-        const merged = local ? { ...task, ...local } : { ...task };
-        const due = (merged.dueDate && merged.dueDate !== '—') 
-          ? merged.dueDate 
-          : ((merged.due_date && merged.due_date !== '—') 
-              ? merged.due_date 
-              : ((merged['Completed'] && merged['Completed'] !== '—') ? merged['Completed'] : null));
-        const prio = merged.priority || merged['Priority'] || 'Medium';
-        const stat = merged.status || merged['Status'] || 'To Do';
-        return {
-          ...merged,
-          dueDate: due,
-          priority: prio,
-          status: stat
-        };
-      };
-
-      const dbMerged = rawDbTasks.map(mergeTask);
-      const dbIds = new Set(rawDbTasks.map(t => String(t.id)));
-      const localOnlyTasks = allLocalTasks
-        .filter(t => t.id != null && !dbIds.has(String(t.id)))
-        .map(mergeTask);
-
-      const fullTasks = dedupeById([...dbMerged, ...localOnlyTasks]);
+      const { fullTasks, backlogIds, backlogKeys, backlogTitles } = buildCanonicalProjectTasks(proj);
+      const total = fullTasks.length;
 
       let totalOverdue = 0;
       let highPriorityOverdue = 0;
+      let completedCount = 0;
+      let escalatedCount = 0;
+      let backlogCount = 0;
+      let unassignedCount = 0;
 
       fullTasks.forEach(t => {
-        const due = (t.dueDate && t.dueDate !== '—') 
-          ? t.dueDate 
-          : ((t.due_date && t.due_date !== '—') 
-              ? t.due_date 
-              : ((t['Completed'] && t['Completed'] !== '—') ? t['Completed'] : null));
+        const statNorm = String(t.status || t['Status'] || 'To Do').trim().toLowerCase();
+
+        // 1. Completion %
+        if (COMPLETION_LOWER_SET.has(statNorm)) {
+          completedCount += 1;
+        }
+
+        // 2. Overdue Rate
+        const due = getTaskDueValue(t);
         const d = parseDate(due);
-        if (!d) return;
-        d.setHours(0, 0, 0, 0);
-        const s = t.status || t['Status'];
-        if (d < today && !DONE_SET.has(s)) {
-          totalOverdue += 1;
-          if (isHighPriority(t)) {
-            highPriorityOverdue += 1;
+        if (d) {
+          d.setHours(0, 0, 0, 0);
+          if (d < today && !DONE_LOWER_SET.has(statNorm)) {
+            totalOverdue += 1;
+            if (isHighPriority(t)) {
+              highPriorityOverdue += 1;
+            }
           }
         }
+
+        // 3. Escalated Share (High / Highest / Critical / Urgent priority)
+        if (isHighPriority(t)) {
+          escalatedCount += 1;
+        }
+
+        // 4. Backlog Share (Tasks in Backlog List / Backlog Board views or explicitly Backlog status)
+        const tid = t.id != null ? String(t.id) : '';
+        const tsid = t.serverId != null ? String(t.serverId) : '';
+        const tkey = getTaskKeyValue(t);
+        const ttitle = normalizeTaskTitle(getTaskTitleText(t));
+        const inBacklog =
+          statNorm === 'backlog' ||
+          (tid && backlogIds.has(tid)) ||
+          (tsid && backlogIds.has(tsid)) ||
+          (tkey && backlogKeys.has(tkey)) ||
+          (ttitle && backlogTitles.has(ttitle));
+        if (inBacklog) {
+          backlogCount += 1;
+        }
+
+        // 5. Unassigned %
+        if (isTaskUnassigned(t)) {
+          unassignedCount += 1;
+        }
       });
+
+      const toPct = (count) => (total > 0 ? Math.round((count / total) * 1000) / 10 : 0);
 
       return {
         id: proj.id,
         name: proj.title || proj.name || 'Untitled Project',
+        totalTasks: total,
         totalOverdueTasks: totalOverdue,
         highPriorityOverdueTasks: highPriorityOverdue,
+        metrics: {
+          completion: { pct: toPct(completedCount), count: completedCount, total },
+          overdue: { pct: toPct(totalOverdue), count: totalOverdue, total },
+          escalated: { pct: toPct(escalatedCount), count: escalatedCount, total },
+          backlog: { pct: toPct(backlogCount), count: backlogCount, total },
+          unassigned: { pct: toPct(unassignedCount), count: unassignedCount, total },
+        },
       };
     });
-  }, [projects]);
+  }, [projects, healthTick]);
+
+  const projectOverdueData = projectAnalyticsData;
+
+  const projectHealthMap = useMemo(() => {
+    const map = new Map();
+    projectAnalyticsData.forEach(item => map.set(String(item.id), item));
+    return map;
+  }, [projectAnalyticsData]);
+
+  const overallCompletionPct = useMemo(() => {
+    let totalTasksAll = 0;
+    let totalCompletedAll = 0;
+    projectAnalyticsData.forEach(item => {
+      totalTasksAll += item.totalTasks;
+      totalCompletedAll += item.metrics.completion.count;
+    });
+    if (totalTasksAll === 0) return 0;
+    return Math.round((totalCompletedAll / totalTasksAll) * 1000) / 10;
+  }, [projectAnalyticsData]);
 
   const totalOverdueCount = useMemo(() => {
     return projectOverdueData.reduce((sum, item) => sum + item.totalOverdueTasks, 0);
   }, [projectOverdueData]);
+
+  const selectedHealthProject = useMemo(() => {
+    if (projects.length === 0) return null;
+    return projects.find(p => String(p.id) === String(selectedHealthProjectId)) || projects[0];
+  }, [projects, selectedHealthProjectId]);
+
+  const selectedProjectHealth = useMemo(() => {
+    if (!selectedHealthProject) return null;
+    return projectHealthMap.get(String(selectedHealthProject.id)) || null;
+  }, [selectedHealthProject, projectHealthMap]);
+
+  const activeMetricConfig = useMemo(() => {
+    return HEALTH_METRICS.find(m => m.id === activeHealthMetric) || HEALTH_METRICS[0];
+  }, [activeHealthMetric]);
+
+  const activeMetricStats = selectedProjectHealth?.metrics?.[activeMetricConfig.id] || {
+    pct: 0,
+    count: 0,
+    total: 0,
+  };
 
   if (!pm) return null;
 
@@ -374,7 +681,7 @@ export default function PMDetailsPage({ pm, onBack }) {
       </div>
 
       {/* ── KPIs Section (under the Project manager_name div) ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
         {/* 1. Total Projects KPI */}
         <div
           role="button"
@@ -533,7 +840,404 @@ export default function PMDetailsPage({ pm, onBack }) {
             </div>
           </div>
         </div>
+
+        {/* 4. Project Health Index KPI (in succession to Total Workforce KPI) */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            const nextOpen = activeTable !== 'health';
+            setActiveTable(nextOpen ? 'health' : null);
+            if (nextOpen) {
+              if (!selectedHealthProjectId && projects.length > 0) {
+                setSelectedHealthProjectId(projects[0].id);
+              }
+              refreshHealthMetrics();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              const nextOpen = activeTable !== 'health';
+              setActiveTable(nextOpen ? 'health' : null);
+              if (nextOpen) {
+                if (!selectedHealthProjectId && projects.length > 0) {
+                  setSelectedHealthProjectId(projects[0].id);
+                }
+                refreshHealthMetrics();
+              }
+            }
+          }}
+          className={`jira-card p-5 cursor-pointer transition-all duration-200 select-none group ${
+            activeTable === 'health'
+              ? 'border-[var(--accent-gold)] ring-1 ring-[var(--accent-gold)]/40 shadow-lg'
+              : 'hover:border-[var(--accent-gold)]'
+          }`}
+          style={{ background: 'var(--color-surface-solid)' }}
+          title={activeTable === 'health' ? 'Click to hide Project Health Index' : 'Click to inspect Project Health Index'}
+        >
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-slate-600 dark:text-slate-400 text-sm font-medium mb-1">
+                Project Health Index
+              </p>
+              <div className="flex items-baseline gap-2">
+                <h3 className="text-3xl font-bold text-emerald-600 dark:text-emerald-400">
+                  {loading ? (
+                    <Loader2 className="w-7 h-7 animate-spin inline text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    `${overallCompletionPct}%`
+                  )}
+                </h3>
+              </div>
+              <p className="text-[11px] mt-2 flex items-center gap-1 font-medium text-[var(--accent-gold)]">
+                {activeTable === 'health' ? (
+                  <>
+                    <span>Hide health index</span>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <span>Click to inspect project health</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="p-2.5 bg-emerald-500/10 rounded-lg text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 transition-colors">
+              <Activity className="w-5 h-5" />
+            </div>
+          </div>
+        </div>
       </div>
+
+      {/* ── Project Health Index Two-Section Panel ── */}
+      {activeTable === 'health' && (
+        <div
+          className="jira-card p-5 space-y-5 animate-fade-up"
+          style={{ background: 'var(--color-surface-solid)' }}
+        >
+          {/* Section Header */}
+          <div className="flex items-center justify-between flex-wrap gap-3 border-b border-slate-200 dark:border-slate-700/50 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1.5 rounded-lg bg-emerald-500/10 text-emerald-500">
+                <Activity className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold tracking-tight" style={{ color: 'var(--color-text-1)' }}>
+                  Project Health Index &bull; {pm.full_name}
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Select a project on the left and click any health parameter below for live metrics
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={refreshHealthMetrics}
+              disabled={refreshingHealth}
+              className="btn-secondary py-1.5 px-3 text-xs font-semibold flex items-center gap-1.5 hover:border-[var(--accent-gold)] hover:text-[var(--accent-gold)] transition-colors cursor-pointer disabled:opacity-60"
+              title="Recalculate live metrics from server"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshingHealth ? 'animate-spin' : ''}`} />
+              <span>{refreshingHealth ? 'Refreshing...' : 'Refresh Live Metrics'}</span>
+            </button>
+          </div>
+
+          {loading ? (
+            <div className="py-14 flex flex-col items-center justify-center text-slate-500 dark:text-slate-400">
+              <Loader2 className="w-7 h-7 animate-spin mb-2 text-[var(--accent-gold)]" />
+              <span className="text-sm font-medium">Loading projects and computing health metrics...</span>
+            </div>
+          ) : projects.length === 0 ? (
+            <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+              No projects found under {pm.full_name}. Create or assign a project to view its health index.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+              {/* Left Div: Sleek List of Projects under the PM */}
+              <div
+                className="lg:col-span-5 rounded-xl border p-4 flex flex-col"
+                style={{
+                  background: 'var(--color-neutral-bg)',
+                  borderColor: 'var(--color-border)',
+                }}
+              >
+                <div className="flex items-center justify-between mb-3 px-1">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Managed Projects ({projects.length})
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    Click to inspect
+                  </span>
+                </div>
+
+                <div className="space-y-2.5 max-h-[360px] overflow-y-auto pr-1">
+                  {projects.map((proj) => {
+                    const isSelected = String(proj.id) === String(selectedHealthProject?.id);
+                    const analytics = projectHealthMap.get(String(proj.id));
+                    const totalTasks = analytics?.totalTasks ?? proj.task_count ?? 0;
+                    const completionPct = analytics?.metrics?.completion?.pct ?? 0;
+
+                    return (
+                      <button
+                        key={proj.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedHealthProjectId(proj.id);
+                          refreshHealthMetrics();
+                        }}
+                        className={`w-full text-left p-3.5 rounded-xl border transition-all duration-200 cursor-pointer group ${
+                          isSelected
+                            ? 'border-[var(--accent-gold)] ring-1 ring-[var(--accent-gold)]/40 shadow-md'
+                            : 'hover:border-[var(--accent-gold)]/60'
+                        }`}
+                        style={{
+                          background: isSelected
+                            ? 'var(--accent-gold-dim)'
+                            : 'var(--color-surface-solid)',
+                          borderColor: isSelected ? 'var(--accent-gold)' : 'var(--color-border)',
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0 transition-transform duration-200"
+                                style={{
+                                  background: isSelected ? 'var(--accent-gold)' : 'var(--color-text-3)',
+                                  boxShadow: isSelected ? '0 0 8px var(--accent-gold)' : 'none',
+                                  transform: isSelected ? 'scale(1.15)' : 'scale(1)',
+                                }}
+                              />
+                              <h3
+                                className="text-sm font-bold truncate"
+                                style={{ color: isSelected ? 'var(--accent-gold)' : 'var(--color-text-1)' }}
+                              >
+                                {proj.title || proj.name || 'Untitled Project'}
+                              </h3>
+                            </div>
+                            <div className="flex items-center flex-wrap gap-2 mt-2 pl-4">
+                              <StatusBadge status={proj.status} />
+                              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                {totalTasks} {totalTasks === 1 ? 'task' : 'tasks'}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span
+                              className="text-xs font-mono font-bold px-2 py-0.5 rounded-md"
+                              style={{
+                                background: isSelected ? 'rgba(245, 158, 11, 0.18)' : 'var(--lozenge-default-bg)',
+                                color: isSelected ? 'var(--accent-gold)' : 'var(--color-text-2)',
+                              }}
+                            >
+                              {completionPct}%
+                            </span>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                              done
+                            </div>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Right Div: Neon Circular Progress Ring & 5 Parameter Buttons */}
+              <div
+                className="lg:col-span-7 rounded-xl border p-6 flex flex-col items-center justify-between gap-6"
+                style={{
+                  background: 'var(--color-neutral-bg)',
+                  borderColor: 'var(--color-border)',
+                }}
+              >
+                {/* Selected Project & Active Metric Title */}
+                <div className="w-full flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400">
+                      Active Project Health Gauge
+                    </p>
+                    <h3 className="text-base font-bold mt-0.5" style={{ color: 'var(--color-text-1)' }}>
+                      {selectedHealthProject?.title || selectedHealthProject?.name || 'Select a Project'}
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="text-[11px] font-semibold px-2.5 py-1 rounded-full border"
+                      style={{
+                        color: activeMetricConfig.accentHex,
+                        borderColor: `${activeMetricConfig.accentHex}55`,
+                        background: `${activeMetricConfig.accentHex}18`,
+                      }}
+                    >
+                      {activeMetricConfig.guidance}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Neon Circular Progress Bar */}
+                {(() => {
+                  const size = 224;
+                  const strokeWidth = 24;
+                  const center = size / 2;
+                  const radius = center - strokeWidth / 2 - 8; // leaves room for outer neon glow
+                  const circumference = 2 * Math.PI * radius;
+                  const clampedPct = Math.max(0, Math.min(100, Number(activeMetricStats.pct) || 0));
+                  const dashOffset = circumference * (1 - clampedPct / 100);
+                  const gradId = `health-neon-grad-${activeMetricConfig.id}`;
+                  const displayPct = Number.isInteger(clampedPct) ? `${clampedPct}%` : `${clampedPct.toFixed(1)}%`;
+
+                  return (
+                    <div className="flex flex-col items-center gap-3">
+                      <div
+                        className="relative flex items-center justify-center"
+                        style={{ width: size, height: size }}
+                      >
+                        <svg
+                          width={size}
+                          height={size}
+                          viewBox={`0 0 ${size} ${size}`}
+                          className="overflow-visible"
+                          style={{ transform: 'rotate(-90deg)' }}
+                          aria-label={`${activeMetricConfig.label}: ${displayPct}`}
+                        >
+                          <defs>
+                            <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+                              <stop offset="0%" stopColor={activeMetricConfig.strokeEnd} />
+                              <stop offset="55%" stopColor={activeMetricConfig.strokeStart} />
+                              <stop offset="100%" stopColor={activeMetricConfig.strokeEnd} />
+                            </linearGradient>
+                          </defs>
+
+                          {/* Recessed Track Circle */}
+                          <circle
+                            cx={center}
+                            cy={center}
+                            r={radius}
+                            fill="none"
+                            className="stroke-slate-300/60 dark:stroke-slate-700/65"
+                            strokeWidth={strokeWidth}
+                          />
+
+                          {/* Neon Glowing Progress Arc */}
+                          <circle
+                            cx={center}
+                            cy={center}
+                            r={radius}
+                            fill="none"
+                            stroke={`url(#${gradId})`}
+                            strokeWidth={strokeWidth}
+                            strokeDasharray={circumference}
+                            strokeDashoffset={dashOffset}
+                            strokeLinecap="butt"
+                            style={{
+                              transition: 'stroke-dashoffset 0.7s cubic-bezier(0.22, 1, 0.36, 1)',
+                              filter: clampedPct > 0
+                                ? `drop-shadow(0 0 8px ${activeMetricConfig.glowPrimary}) drop-shadow(0 0 18px ${activeMetricConfig.glowSecondary})`
+                                : 'none',
+                            }}
+                          />
+                        </svg>
+
+                        {/* Inner Elevated Disc (matching reference image centerpiece) */}
+                        <div
+                          className="absolute rounded-full flex flex-col items-center justify-center select-none border border-slate-300/70 dark:border-white/15 bg-white dark:bg-[#2a313c]"
+                          style={{
+                            width: radius * 2 - strokeWidth + 2,
+                            height: radius * 2 - strokeWidth + 2,
+                            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.38), inset 0 1px 2px rgba(255, 255, 255, 0.14)',
+                          }}
+                        >
+                          {refreshingHealth ? (
+                            <Loader2
+                              className="w-7 h-7 animate-spin"
+                              style={{ color: activeMetricConfig.accentHex }}
+                            />
+                          ) : (
+                            <span
+                              className="text-4xl font-extrabold tracking-tight tabular-nums"
+                              style={{
+                                color: 'var(--color-text-1)',
+                                textShadow: `0 0 18px ${activeMetricConfig.glowSecondary}`,
+                              }}
+                            >
+                              {displayPct}
+                            </span>
+                          )}
+                          <span className="text-[11px] font-semibold mt-1 text-slate-500 dark:text-slate-300">
+                            {activeMetricConfig.label}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Exact Task Count Readout */}
+                      <div className="text-center">
+                        <p className="text-xs font-mono font-semibold" style={{ color: 'var(--color-text-2)' }}>
+                          {activeMetricStats.count} / {activeMetricStats.total} tasks
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {activeMetricConfig.shortDesc}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 5 Parameter Buttons Below the Circular Progress Bar */}
+                <div className="w-full pt-2 border-t border-slate-200 dark:border-slate-700/50">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                    {HEALTH_METRICS.map((metric) => {
+                      const MetricIcon = metric.icon;
+                      const isActive = activeHealthMetric === metric.id;
+                      const metricStat = selectedProjectHealth?.metrics?.[metric.id];
+                      const previewPct = metricStat ? (Number.isInteger(metricStat.pct) ? `${metricStat.pct}%` : `${metricStat.pct.toFixed(1)}%`) : '0%';
+
+                      return (
+                        <button
+                          key={metric.id}
+                          type="button"
+                          onClick={() => {
+                            setActiveHealthMetric(metric.id);
+                            refreshHealthMetrics();
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 px-2.5 py-2.5 rounded-xl border text-center transition-all duration-200 cursor-pointer"
+                          style={{
+                            background: isActive ? `${metric.accentHex}1c` : 'var(--color-surface-solid)',
+                            borderColor: isActive ? metric.accentHex : 'var(--color-border)',
+                            boxShadow: isActive ? `0 0 14px ${metric.glowSecondary}` : 'none',
+                          }}
+                          title={metric.shortDesc}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <MetricIcon
+                              className="w-3.5 h-3.5 shrink-0"
+                              style={{ color: isActive ? metric.accentHex : 'var(--color-text-3)' }}
+                            />
+                            <span
+                              className="text-[11px] font-bold leading-tight"
+                              style={{ color: isActive ? 'var(--color-text-1)' : 'var(--color-text-2)' }}
+                            >
+                              {metric.label}
+                            </span>
+                          </div>
+                          <span
+                            className="text-xs font-mono font-bold tabular-nums"
+                            style={{ color: isActive ? metric.accentHex : 'var(--color-text-3)' }}
+                          >
+                            {previewPct}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* ── Table 1: Projects Table (Appears when clicking Total Projects KPI) ── */}
       {activeTable === 'projects' && (

@@ -148,18 +148,48 @@ export const getPMProjects = (req, res) => {
         `).all(id);
 
         const projectIds = projects.map(p => p.id);
-        let allTasks = [];
+        let rawTaskRows = [];
         if (projectIds.length > 0) {
             const placeholders = projectIds.map(() => '?').join(',');
-            allTasks = db.prepare(`SELECT * FROM tasks WHERE project_id IN (${placeholders})`).all(...projectIds);
+            rawTaskRows = db.prepare(`
+                SELECT t.*, u.full_name as assignee_name, ta.user_id as assignee_user_id
+                FROM tasks t
+                LEFT JOIN task_assignees ta ON t.id = ta.task_id
+                LEFT JOIN users u ON ta.user_id = u.id
+                WHERE t.project_id IN (${placeholders})
+            `).all(...projectIds);
         }
 
+        const taskById = new Map();
+        rawTaskRows.forEach(row => {
+            if (!taskById.has(row.id)) {
+                const { assignee_name, assignee_user_id, ...taskFields } = row;
+                taskById.set(row.id, {
+                    ...taskFields,
+                    assignees: assignee_name ? [assignee_name] : [],
+                    assignee_ids: assignee_user_id != null ? [assignee_user_id] : [],
+                });
+            } else {
+                const existing = taskById.get(row.id);
+                if (row.assignee_name && !existing.assignees.includes(row.assignee_name)) {
+                    existing.assignees.push(row.assignee_name);
+                }
+                if (row.assignee_user_id != null && !existing.assignee_ids.includes(row.assignee_user_id)) {
+                    existing.assignee_ids.push(row.assignee_user_id);
+                }
+            }
+        });
+
         const tasksByProject = new Map();
-        allTasks.forEach(t => {
+        taskById.forEach(t => {
             if (!tasksByProject.has(t.project_id)) {
                 tasksByProject.set(t.project_id, []);
             }
-            tasksByProject.get(t.project_id).push(t);
+            tasksByProject.get(t.project_id).push({
+                ...t,
+                assignee: t.assignees.length > 0 ? t.assignees.join(', ') : 'Unassigned',
+                assignee_id: t.assignee_ids[0] ?? null,
+            });
         });
 
         const enrichedProjects = projects.map(p => ({

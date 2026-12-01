@@ -193,81 +193,85 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
         {/* Spacer */}
         <div style={{ flex: 1 }} />
 
-        {/* Divider */}
-        <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', width: '100%', marginBottom: 6 }} />
+        {!isSuperuser && (
+          <>
+            {/* Divider */}
+            <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', width: '100%', marginBottom: 6 }} />
 
-        {/* User Profile Row */}
-        <div style={{ width: '100%', position: 'relative' }}>
-          <div
-            onClick={() => onSelectTab('personal_profile')}
-            title={!expanded ? `${user?.full_name} - View Profile` : "View Personal Profile"}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 10,
-              width: '100%',
-              padding: '7px 8px',
-              borderRadius: 6,
-              background: activeTab === 'personal_profile' ? 'rgba(238,178,13,0.18)' : 'transparent',
-              border: activeTab === 'personal_profile' ? '1px solid rgba(238,178,13,0.3)' : '1px solid transparent',
-              cursor: 'pointer',
-              transition,
-              boxSizing: 'border-box',
-            }}
-            onMouseEnter={e => {
-              if (activeTab !== 'personal_profile') e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
-            }}
-            onMouseLeave={e => {
-              if (activeTab !== 'personal_profile') e.currentTarget.style.background = 'transparent';
-            }}
-          >
-            {/* Small Avatar icon visible in both collapsed and expanded states */}
-            <span
-              style={{
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 24,
-                height: 24,
-                borderRadius: '50%',
-                background: activeTab === 'personal_profile' ? '#eeb20d' : 'rgba(255,255,255,0.16)',
-                color: activeTab === 'personal_profile' ? '#081122' : '#fff',
-                fontSize: 11,
-                fontWeight: 700,
-                overflow: 'hidden',
-                border: activeTab === 'personal_profile' ? '1.5px solid #eeb20d' : '1px solid rgba(255,255,255,0.2)',
-              }}
-            >
-              {user?.avatar_url ? (
-                <img
-                  src={user.avatar_url}
-                  alt={user?.full_name || 'User'}
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-              ) : (
-                user?.full_name ? user.full_name.charAt(0).toUpperCase() : 'U'
-              )}
-            </span>
+            {/* User Profile Row */}
+            <div style={{ width: '100%', position: 'relative' }}>
+              <div
+                onClick={() => onSelectTab('personal_profile')}
+                title={!expanded ? `${user?.full_name} - View Profile` : "View Personal Profile"}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  width: '100%',
+                  padding: '7px 8px',
+                  borderRadius: 6,
+                  background: activeTab === 'personal_profile' ? 'rgba(238,178,13,0.18)' : 'transparent',
+                  border: activeTab === 'personal_profile' ? '1px solid rgba(238,178,13,0.3)' : '1px solid transparent',
+                  cursor: 'pointer',
+                  transition,
+                  boxSizing: 'border-box',
+                }}
+                onMouseEnter={e => {
+                  if (activeTab !== 'personal_profile') e.currentTarget.style.background = 'rgba(255,255,255,0.08)';
+                }}
+                onMouseLeave={e => {
+                  if (activeTab !== 'personal_profile') e.currentTarget.style.background = 'transparent';
+                }}
+              >
+                {/* Small Avatar icon visible in both collapsed and expanded states */}
+                <span
+                  style={{
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 24,
+                    height: 24,
+                    borderRadius: '50%',
+                    background: activeTab === 'personal_profile' ? '#eeb20d' : 'rgba(255,255,255,0.16)',
+                    color: activeTab === 'personal_profile' ? '#081122' : '#fff',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    overflow: 'hidden',
+                    border: activeTab === 'personal_profile' ? '1.5px solid #eeb20d' : '1px solid rgba(255,255,255,0.2)',
+                  }}
+                >
+                  {user?.avatar_url ? (
+                    <img
+                      src={user.avatar_url}
+                      alt={user?.full_name || 'User'}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    user?.full_name ? user.full_name.charAt(0).toUpperCase() : 'U'
+                  )}
+                </span>
 
-            <span
-              style={{
-                opacity: expanded ? 1 : 0,
-                maxWidth: expanded ? 130 : 0,
-                overflow: 'hidden',
-                transition,
-                textAlign: 'left',
-              }}
-            >
-              <div style={{ color: '#fff', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 120 }}>
-                {user?.full_name}
+                <span
+                  style={{
+                    opacity: expanded ? 1 : 0,
+                    maxWidth: expanded ? 130 : 0,
+                    overflow: 'hidden',
+                    transition,
+                    textAlign: 'left',
+                  }}
+                >
+                  <div style={{ color: '#fff', fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 120 }}>
+                    {user?.full_name}
+                  </div>
+                  <div style={{ color: '#eeb20d', fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap' }}>
+                    {user?.user_type === 'pm' ? '🛡 PM' : '👤 Contributor'}
+                  </div>
+                </span>
               </div>
-              <div style={{ color: '#eeb20d', fontSize: 10, fontWeight: 600, whiteSpace: 'nowrap' }}>
-                {user?.user_type === 'superuser' ? '👑 Superuser' : user?.user_type === 'pm' ? '🛡 PM' : '👤 Contributor'}
-              </div>
-            </span>
-          </div>
-        </div>
+            </div>
+          </>
+        )}
       </aside>
 
       {/* ── CONTENT OFFSET SPACER ─────────────────────────────────── */}

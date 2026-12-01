@@ -480,6 +480,58 @@ function MainApp() {
 
           {/* Right: Actions */}
           <div className="flex items-center gap-4 flex-shrink-0 z-10">
+            {/* Superuser Profile Trigger (moved from sidebar bottom into navbar before Theme Toggle) */}
+            {user.user_type === 'superuser' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeTab !== 'personal_profile') {
+                    setPreviousTab(activeTab);
+                  }
+                  setActiveTab('personal_profile');
+                }}
+                title={`${user?.full_name || 'Superuser'} - View Personal Profile`}
+                aria-label="View Personal Profile"
+                className="flex items-center gap-2 px-2 py-1 rounded-lg transition-all cursor-pointer border"
+                style={{
+                  background: activeTab === 'personal_profile' ? 'rgba(238,178,13,0.18)' : 'var(--page-title-bg)',
+                  borderColor: activeTab === 'personal_profile' ? 'rgba(238,178,13,0.55)' : 'var(--page-title-border)',
+                  color: 'var(--color-text-1)',
+                }}
+              >
+                <span
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    width: 26,
+                    height: 26,
+                    borderRadius: '50%',
+                    background: activeTab === 'personal_profile' ? '#eeb20d' : 'rgba(238,178,13,0.18)',
+                    color: activeTab === 'personal_profile' ? '#081122' : 'var(--accent-gold)',
+                    fontSize: 11,
+                    fontWeight: 800,
+                    overflow: 'hidden',
+                    border: activeTab === 'personal_profile' ? '1.5px solid #eeb20d' : '1px solid rgba(238,178,13,0.45)',
+                    flexShrink: 0,
+                  }}
+                >
+                  {user?.avatar_url ? (
+                    <img
+                      src={user.avatar_url}
+                      alt={user?.full_name || 'Superuser'}
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
+                  ) : (
+                    user?.full_name ? user.full_name.charAt(0).toUpperCase() : 'S'
+                  )}
+                </span>
+                <span className="hidden md:inline text-xs font-semibold truncate max-w-[120px]">
+                  {user?.full_name || 'Profile'}
+                </span>
+              </button>
+            )}
+
             {/* Theme Toggle */}
             <button
               onClick={toggleTheme}
@@ -492,12 +544,14 @@ function MainApp() {
                 : <Moon size={16} style={{ color: 'var(--color-text-2)' }} />
               }
             </button>
-            <div
-              className="text-[12px] font-bold hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg"
-              style={{ background: 'var(--page-title-bg)', color: 'var(--color-text-2)', border: '1px solid var(--page-title-border)' }}
-            >
-              {pageTitle}
-            </div>
+            {user.user_type !== 'superuser' && (
+              <div
+                className="text-[12px] font-bold hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-lg"
+                style={{ background: 'var(--page-title-bg)', color: 'var(--color-text-2)', border: '1px solid var(--page-title-border)' }}
+              >
+                {pageTitle}
+              </div>
+            )}
 
             {/* Sign Out Button */}
             <button
