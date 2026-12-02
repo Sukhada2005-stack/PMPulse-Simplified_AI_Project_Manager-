@@ -31,6 +31,7 @@ export default function SuperuserDashboard() {
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [designation, setDesignation] = useState('');
+  const [employmentType, setEmploymentType] = useState('Full Time Contributor');
   const [password, setPassword] = useState('password123');
   const [submitting, setSubmitting] = useState(false);
 
@@ -131,6 +132,7 @@ export default function SuperuserDashboard() {
         full_name: fullName,
         email,
         role_title: designation,
+        employment_type: employmentType,
         password
       });
       alert(`Project Manager profile for ${fullName} created successfully!`);
@@ -138,6 +140,7 @@ export default function SuperuserDashboard() {
       setFullName('');
       setEmail('');
       setDesignation('');
+      setEmploymentType('Full Time Contributor');
       setPassword('password123');
       fetchPMs();
     } catch (err) {
@@ -309,7 +312,7 @@ export default function SuperuserDashboard() {
           onClick={e => e.target === e.currentTarget && setShowAddModal(false)}
         >
           <div
-            className="w-full max-w-md jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
+            className="w-full max-w-lg jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
@@ -366,6 +369,36 @@ export default function SuperuserDashboard() {
               </div>
 
               <div>
+                <label className="block font-bold mb-1.5 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>
+                  Role Type / Category *
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-1 rounded-lg border border-slate-700/50 bg-slate-900/40">
+                  <button
+                    type="button"
+                    onClick={() => setEmploymentType('Full Time Contributor')}
+                    className={`py-2 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      employmentType === 'Full Time Contributor'
+                        ? 'bg-blue-600 text-white shadow-sm border border-blue-500'
+                        : 'bg-transparent text-slate-400 border border-transparent hover:bg-slate-800'
+                    }`}
+                  >
+                    <span>Full Time Contributor</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmploymentType('Contract / External Contributor')}
+                    className={`py-2 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                      employmentType === 'Contract / External Contributor'
+                        ? 'bg-amber-600 text-white shadow-sm border border-amber-500'
+                        : 'bg-transparent text-slate-400 border border-transparent hover:bg-slate-800'
+                    }`}
+                  >
+                    <span>Contract / External Contributor</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
                 <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Initial Password *</label>
                 <div className="relative">
                   <Key className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -409,7 +442,7 @@ export default function SuperuserDashboard() {
           onClick={e => e.target === e.currentTarget && setEditingPM(null)}
         >
           <div
-            className="w-full max-w-md jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
+            className="w-full max-w-lg jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
@@ -538,7 +571,7 @@ export default function SuperuserDashboard() {
           onClick={e => e.target === e.currentTarget && setSelectedPM(null)}
         >
           <div
-            className="w-full max-w-md jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
+            className="w-full max-w-lg jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">

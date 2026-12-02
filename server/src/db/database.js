@@ -115,4 +115,30 @@ try {
   console.error('Migration notice (user_profiles table):', e.message);
 }
 
+// Migration: Ensure pm_workforce table exists and is backfilled from users.manager_id
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS pm_workforce (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      manager_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      added_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(manager_id, user_id),
+      FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_pm_workforce_manager ON pm_workforce(manager_id);
+    CREATE INDEX IF NOT EXISTS idx_pm_workforce_user ON pm_workforce(user_id);
+  `);
+
+  db.exec(`
+    INSERT OR IGNORE INTO pm_workforce (manager_id, user_id)
+    SELECT manager_id, id
+    FROM users
+    WHERE user_type = 'employee' AND manager_id IS NOT NULL
+  `);
+} catch (e) {
+  console.error('Migration notice (pm_workforce table):', e.message);
+}
+
 export default db;

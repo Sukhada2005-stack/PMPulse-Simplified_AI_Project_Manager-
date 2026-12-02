@@ -3,7 +3,7 @@ import db from '../db/database.js';
 
 export const createPM = (req, res) => {
     try {
-        const { full_name, email, password, role_title, designation } = req.body;
+        const { full_name, email, password, role_title, designation, employment_type } = req.body;
         if (!full_name || !email || !password) {
             return res.status(400).json({ error: 'Full name, email, and password are required' });
         }
@@ -17,12 +17,16 @@ export const createPM = (req, res) => {
         const password_hash = bcrypt.hashSync(password, 10);
         const rawDesig = role_title !== undefined ? role_title : designation;
         const cleanDesignation = String(rawDesig || '').trim();
+        const rawEmpType = String(employment_type || '').trim().toLowerCase();
+        const cleanEmploymentType = (rawEmpType.includes('contract') || rawEmpType.includes('external'))
+            ? 'Contract / External Contributor'
+            : 'Full Time Contributor';
         
         const stmt = db.prepare(`
-            INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, is_first_login)
-            VALUES (?, ?, ?, ?, 'pm', 'active', 1)
+            INSERT INTO users (email, password_hash, full_name, role_title, employment_type, user_type, status, is_first_login)
+            VALUES (?, ?, ?, ?, ?, 'pm', 'active', 1)
         `);
-        const result = stmt.run(cleanEmail, password_hash, full_name.trim(), cleanDesignation);
+        const result = stmt.run(cleanEmail, password_hash, full_name.trim(), cleanDesignation, cleanEmploymentType);
         const newPMId = result.lastInsertRowid;
 
         // Initialize personal profile with PM's full_name and designation pre-filled
@@ -32,7 +36,7 @@ export const createPM = (req, res) => {
         `).run(newPMId, full_name.trim(), cleanDesignation);
 
         const newPM = db.prepare(`
-            SELECT id, email, full_name, role_title, user_type, status, created_at 
+            SELECT id, email, full_name, role_title, employment_type, user_type, status, created_at 
             FROM users WHERE id = ?
         `).get(newPMId);
 
@@ -214,13 +218,17 @@ export const getPMWorkforce = (req, res) => {
 
         const employees = db.prepare(`
             SELECT 
-                u.id, u.email, u.full_name, u.role_title, u.employment_type, u.user_type, u.status, u.avatar_url, u.created_at,
+                u.id, u.email, u.gmail_id, u.full_name, u.role_title, u.employment_type, u.user_type, u.status, u.avatar_url, u.created_at,
                 (SELECT COUNT(*) FROM project_members pm_members JOIN projects p ON pm_members.project_id = p.id WHERE pm_members.user_id = u.id AND p.manager_id = ?) as project_count,
                 (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND t.manager_id = ? AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count
             FROM users u
-            WHERE u.user_type = 'employee' AND u.manager_id = ?
+            WHERE u.user_type = 'employee'
+              AND (
+                  u.manager_id = ?
+                  OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+              )
             ORDER BY u.full_name ASC
-        `).all(id, id, id);
+        `).all(id, id, id, id);
 
         res.json({ employees });
     } catch (err) {

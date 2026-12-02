@@ -188,24 +188,25 @@ export default function OrganizationWorkforce() {
     return members.filter(m => {
       if (roleFilter !== 'all' && m.user_type !== roleFilter) return false;
 
-      // 1. Name panel filter
-      if (panelFilters.names.length > 0) {
-        if (!panelFilters.names.includes((m.full_name || '').trim())) return false;
-      }
-
-      // 2. Designation panel filter
-      if (panelFilters.designations.length > 0) {
+      // 1. Designation panel filter (checkboxes + optional "Other" input)
+      const hasDesigBoxes = panelFilters.designations.length > 0;
+      const hasDesigOther = panelFilters.designationOtherEnabled && Boolean(panelFilters.designationOther?.trim());
+      if (hasDesigBoxes || hasDesigOther) {
         const desigLabel = getDesignationDisplay(m.role_title) || 'NULL';
-        if (!panelFilters.designations.includes(desigLabel)) return false;
+        const matchBox = hasDesigBoxes && panelFilters.designations.includes(desigLabel);
+        const matchOther =
+          hasDesigOther &&
+          desigLabel.toLowerCase().includes(panelFilters.designationOther.trim().toLowerCase());
+        if (!matchBox && !matchOther) return false;
       }
 
-      // 3. HomeTown panel filter
-      if (panelFilters.hometowns.length > 0) {
-        const htLabel = (m.hometown || '').trim() || 'Not set';
-        if (!panelFilters.hometowns.includes(htLabel)) return false;
+      // 2. HomeTown text input filter
+      if (panelFilters.hometownQuery?.trim()) {
+        const htVal = (m.hometown || '').trim().toLowerCase();
+        if (!htVal.includes(panelFilters.hometownQuery.trim().toLowerCase())) return false;
       }
 
-      // 4. DOB panel filter
+      // 3. DOB panel filter
       if (panelFilters.dob.exact || panelFilters.dob.from || panelFilters.dob.to) {
         const memberDob = m.dob ? String(m.dob).slice(0, 10) : '';
         if (!memberDob) return false;
@@ -214,11 +215,16 @@ export default function OrganizationWorkforce() {
         if (panelFilters.dob.to && memberDob > panelFilters.dob.to) return false;
       }
 
-      // 5. Salary panel filter
+      // 4. Salary panel filter (preset ranges, custom range, or exact value)
       if (panelFilters.salary.rangeType !== 'all') {
         const hasSalary = m.salary !== null && m.salary !== undefined && m.salary !== '' && Number.isFinite(Number(m.salary));
         if (panelFilters.salary.rangeType === 'unset') {
           if (hasSalary) return false;
+        } else if (panelFilters.salary.rangeType === 'exact') {
+          if (!hasSalary) return false;
+          const exactVal = Number(panelFilters.salary.exact);
+          if (!Number.isFinite(exactVal)) return false;
+          if (Math.round(Number(m.salary) * 100) !== Math.round(exactVal * 100)) return false;
         } else {
           if (!hasSalary) return false;
           const sal = Number(m.salary);
@@ -228,7 +234,7 @@ export default function OrganizationWorkforce() {
         }
       }
 
-      // 6. Onboarded On panel filter
+      // 5. Onboarded On panel filter
       if (panelFilters.onboarded.exact || panelFilters.onboarded.from || panelFilters.onboarded.to) {
         const memberOnboardDate = toLocalIsoDate(m.created_at);
         if (!memberOnboardDate) return false;
@@ -237,10 +243,16 @@ export default function OrganizationWorkforce() {
         if (panelFilters.onboarded.to && memberOnboardDate > panelFilters.onboarded.to) return false;
       }
 
-      // 7. gmailId panel filter
-      if (panelFilters.gmailIds.length > 0) {
+      // 6. gmailId panel filter (checkboxes or bottom search input)
+      const hasGmailBoxes = panelFilters.gmailIds.length > 0;
+      const hasGmailQuery = Boolean(panelFilters.gmailQuery?.trim());
+      if (hasGmailBoxes || hasGmailQuery) {
         const gmailVal = (m.gmail_id || m.email || '').trim();
-        if (!panelFilters.gmailIds.includes(gmailVal)) return false;
+        const matchBox = hasGmailBoxes && panelFilters.gmailIds.includes(gmailVal);
+        const matchQuery =
+          hasGmailQuery &&
+          gmailVal.toLowerCase().includes(panelFilters.gmailQuery.trim().toLowerCase());
+        if (!matchBox && !matchQuery) return false;
       }
 
       if (!q) return true;
@@ -521,7 +533,7 @@ export default function OrganizationWorkforce() {
               >
                 <th className="px-2.5 py-3 w-[13%]">Name</th>
                 <th className="px-2 py-3 w-[9%]">DOB</th>
-                <th className="px-2 py-3 w-[8%]">HomeTown</th>
+                <th className="px-2 py-3 w-[8%]">Home Town</th>
                 <th className="px-2 py-3 w-[12%]">Designation</th>
                 <th className="px-2 py-3 w-[11%]">User Role</th>
                 <th className="px-2 py-3 w-[13%]">Job Type</th>

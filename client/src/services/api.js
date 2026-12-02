@@ -72,6 +72,11 @@ export const api = {
   },
   employees: {
     getAll: () => request('/employees'),
+    getPool: () => request('/employees/pool'),
+    assignFromPool: (userId) => request('/employees/assign', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId })
+    }),
     create: (data) => request('/employees', {
       method: 'POST',
       body: JSON.stringify(data)

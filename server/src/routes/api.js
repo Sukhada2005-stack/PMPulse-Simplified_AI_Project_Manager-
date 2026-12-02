@@ -1,6 +1,6 @@
 import express from 'express';
 import { login, getMe, listAllUsers, checkRole, changePassword, setPermanentPassword } from '../controllers/authController.js';
-import { createEmployee, getEmployees, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
+import { createEmployee, getEmployees, getOrganizationContributorPool, assignContributorToPM, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
 import { createProject, getProjects, getProjectById, createTask, getMyTasks, addProjectMember, updateProject, deleteProject, removeProjectMember, getProjectTasks, getAllProjectsTasks, createWorkspaceTask, updateWorkspaceTask, syncWorkspaceTasks, importProjectTasks, deleteProjectTasks, deleteWorkspaceTask, getProjectDocs, createProjectDoc, deleteProjectDoc } from '../controllers/projectController.js';
 import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getActiveBlockers, parseVoiceStandup } from '../controllers/dailyLogController.js';
 import { generateSummary } from '../controllers/aiController.js';
@@ -32,6 +32,8 @@ router.get('/profile/resume/download', authenticateToken, downloadMyResume);
 // --- Employee Management & 360° Analytics ---
 router.post('/employees', authenticateToken, requirePM, createEmployee);
 router.get('/employees', authenticateToken, getEmployees);
+router.get('/employees/pool', authenticateToken, requirePM, getOrganizationContributorPool);
+router.post('/employees/assign', authenticateToken, requirePM, assignContributorToPM);
 router.get('/employees/my/warnings', authenticateToken, getMyWarnings);
 router.post('/employees/:id/warnings', authenticateToken, requirePM, sendWarning);
 router.get('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);

@@ -135,11 +135,21 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [openKebabEmployeeId]);
 
+  // Organization Contributor & Intern Pool picker modal state
+  const [showOrgPoolModal, setShowOrgPoolModal] = useState(false);
+  const [poolLoading, setPoolLoading] = useState(false);
+  const [poolContributors, setPoolContributors] = useState([]);
+  const [poolInterns, setPoolInterns] = useState([]);
+  const [poolSearch, setPoolSearch] = useState('');
+  const [addingPoolUserId, setAddingPoolUserId] = useState(null);
+
   // New employee form
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [roleTitle, setRoleTitle] = useState('Senior Frontend Developer');
   const [employmentType, setEmploymentType] = useState('Full Time Contributor');
+  const [dob, setDob] = useState('');
+  const [personalGmailId, setPersonalGmailId] = useState('');
   const [password, setPassword] = useState('password123');
   const [submitting, setSubmitting] = useState(false);
 
@@ -179,7 +189,7 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
 
   // Lock body scroll whenever any modal is open
   useEffect(() => {
-    const isAnyModalOpen = showAddModal || !!removeTarget || isEditModalOpen;
+    const isAnyModalOpen = showAddModal || showOrgPoolModal || !!removeTarget || isEditModalOpen;
     if (isAnyModalOpen) {
       document.body.style.overflow = 'hidden';
     } else {
@@ -189,12 +199,47 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
     return () => {
       document.body.style.overflow = '';
     };
-  }, [showAddModal, removeTarget, isEditModalOpen]);
+  }, [showAddModal, showOrgPoolModal, removeTarget, isEditModalOpen]);
+
+  const openOrgPoolModal = async () => {
+    setShowOrgPoolModal(true);
+    setPoolSearch('');
+    try {
+      setPoolLoading(true);
+      const res = await api.employees.getPool();
+      setPoolContributors(res.contributors || []);
+      setPoolInterns(res.interns || []);
+    } catch (err) {
+      console.error('Failed to load organization contributor pool:', err);
+    } finally {
+      setPoolLoading(false);
+    }
+  };
+
+  const handleAddFromPool = async (poolUser) => {
+    try {
+      setAddingPoolUserId(poolUser.id);
+      await api.employees.assignFromPool(poolUser.id);
+      const markAdded = (list) => list.map(u => u.id === poolUser.id ? { ...u, is_added: 1 } : u);
+      setPoolContributors(prev => markAdded(prev));
+      setPoolInterns(prev => markAdded(prev));
+      await fetchDirectory();
+    } catch (err) {
+      alert(`Failed to add contributor: ${err.message}`);
+    } finally {
+      setAddingPoolUserId(null);
+    }
+  };
 
   const handleCreateEmployee = async (e) => {
     e.preventDefault();
-    if (!fullName || !email || !roleTitle || !password) {
-      alert('Please fill out all fields.');
+    if (!fullName || !email || !roleTitle || !dob || !personalGmailId || !password) {
+      alert('Please fill out all fields including Date of Birth and Personal GmailId.');
+      return;
+    }
+
+    if (!/^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/.test(personalGmailId.trim())) {
+      alert('Personal GmailId must be alphanumeric (e.g., maya.chen99@gmail.com).');
       return;
     }
 
@@ -205,12 +250,16 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
         email,
         role_title: roleTitle,
         employment_type: employmentType,
+        dob,
+        gmail_id: personalGmailId.trim(),
         password
       });
       alert(`Employee profile for ${fullName} created successfully! Credentials generated.`);
       setShowAddModal(false);
       setFullName('');
       setEmail('');
+      setDob('');
+      setPersonalGmailId('');
       setEmploymentType('Full Time Contributor');
       fetchDirectory();
     } catch (err) {
@@ -466,7 +515,7 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
           </div>
 
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={openOrgPoolModal}
             className="btn-primary"
           >
             <UserPlus className="w-4 h-4" />
@@ -767,7 +816,7 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
             <p className="text-sm mt-2 max-w-sm mx-auto" style={{ color: 'var(--color-text-3)' }}>Your workforce directory is completely clean. Start onboarding contributors to assign them to projects.</p>
           </div>
           <button
-            onClick={() => setShowAddModal(true)}
+            onClick={openOrgPoolModal}
             className="btn-primary mt-4"
           >
             <UserPlus className="w-4 h-4" />
@@ -1174,6 +1223,209 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
         </div>
       )}
 
+      {/* Organization Workforce Contributor & Intern Selection Modal */}
+      {showOrgPoolModal && (() => {
+        const q = poolSearch.trim().toLowerCase();
+        const filterPool = (list) => list.filter(u => {
+          if (!q) return true;
+          return (
+            (u.full_name || '').toLowerCase().includes(q) ||
+            (u.role_title || '').toLowerCase().includes(q) ||
+            (u.gmail_id || u.email || '').toLowerCase().includes(q)
+          );
+        });
+        const visibleContributors = filterPool(poolContributors);
+        const visibleInterns = filterPool(poolInterns);
+
+        const renderPoolTable = (sectionTitle, rows, iconEl) => (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider flex items-center gap-2" style={{ color: 'var(--color-text-1)' }}>
+                {iconEl}
+                <span>{sectionTitle} ({rows.length})</span>
+              </h4>
+            </div>
+            <div className="rounded-lg border border-slate-200 dark:border-slate-700/60 overflow-hidden">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr
+                    className="text-[10px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700"
+                    style={{ background: 'var(--table-th-bg)' }}
+                  >
+                    <th className="px-3 py-2.5">Name</th>
+                    <th className="px-3 py-2.5">Designation</th>
+                    <th className="px-3 py-2.5 text-right">Salary</th>
+                    <th className="px-3 py-2.5">gmailId</th>
+                    <th className="px-3 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-700/50">
+                  {rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-5 text-center text-slate-500 dark:text-slate-400">
+                        No matching records in this category.
+                      </td>
+                    </tr>
+                  ) : (
+                    rows.map(u => {
+                      const isAdded = Boolean(u.is_added);
+                      const isAdding = addingPoolUserId === u.id;
+                      const desig = u.role_title && u.role_title.trim() ? u.role_title : 'NULL';
+                      const salStr = u.salary !== null && u.salary !== undefined && u.salary !== '' && Number.isFinite(Number(u.salary))
+                        ? Number(u.salary).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                        : 'Not set';
+                      const gmailVal = u.gmail_id || u.email || '—';
+
+                      return (
+                        <tr key={u.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
+                          <td className="px-3 py-2.5 font-semibold" style={{ color: 'var(--color-text-1)' }}>
+                            {u.full_name}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            {desig === 'NULL' ? (
+                              <span className="font-mono text-slate-400">NULL</span>
+                            ) : (
+                              <span className="text-blue-600 dark:text-blue-400 font-medium">{desig}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                            {salStr === 'Not set' ? (
+                              <span className="text-slate-400 italic font-sans">Not set</span>
+                            ) : (
+                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">{salStr}</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-slate-600 dark:text-slate-300">
+                            {gmailVal}
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            {isAdded ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Added</span>
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isAdding}
+                                onClick={() => handleAddFromPool(u)}
+                                className="btn-primary py-1 px-3 text-[11px] inline-flex items-center gap-1"
+                              >
+                                {isAdding ? <RefreshCw className="w-3 h-3 animate-spin" /> : <UserPlus className="w-3 h-3" />}
+                                <span>Add</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+
+        return (
+          <div
+            className="fixed inset-0 flex items-center justify-center p-4"
+            style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)', zIndex: 200 }}
+            onClick={e => e.target === e.currentTarget && setShowOrgPoolModal(false)}
+          >
+            <div
+              className="w-full max-w-4xl jira-card p-6 border shadow-2xl space-y-4 animate-fade-up max-h-[90vh] flex flex-col"
+              style={{ background: 'var(--color-surface-solid)' }}
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700/60 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-lg bg-blue-500/15 text-blue-500">
+                    <Users className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-base" style={{ color: 'var(--color-text-1)' }}>
+                      Onboard Contributors &amp; Interns
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Select Contributors or Interns from Organization Workforce to add to your Workforce Directory
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowOrgPoolModal(false)}
+                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Search Bar */}
+              <div className="relative shrink-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={poolSearch}
+                  onChange={(e) => setPoolSearch(e.target.value)}
+                  placeholder="Search by Name, Designation, or gmailId..."
+                  className="jira-input w-full pr-4 py-2 text-xs"
+                  style={{ paddingLeft: '2.5rem' }}
+                />
+              </div>
+
+              {/* Scrollable Lists: Contributors first, Interns below */}
+              <div className="space-y-5 overflow-y-auto pr-1 flex-1">
+                {poolLoading ? (
+                  <div className="py-12 text-center text-slate-500 dark:text-slate-400">
+                    <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-[var(--accent-gold)]" />
+                    <span className="text-xs">Loading Organization Contributors &amp; Interns...</span>
+                  </div>
+                ) : (
+                  <>
+                    {renderPoolTable(
+                      'Contributors (Full Time Contributor)',
+                      visibleContributors,
+                      <Briefcase className="w-3.5 h-3.5 text-blue-500" />
+                    )}
+                    {renderPoolTable(
+                      'Interns',
+                      visibleInterns,
+                      <Sparkles className="w-3.5 h-3.5 text-purple-500" />
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* Bottom Bar with Add Contributor CTA */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-700/60 flex items-center justify-between flex-wrap gap-3 shrink-0">
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Adding a new / external contributor not listed above?
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowOrgPoolModal(false)}
+                    className="btn-secondary"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOrgPoolModal(false);
+                      setShowAddModal(true);
+                    }}
+                    className="btn-primary flex items-center gap-2"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>Add Contributor</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Onboard Employee Modal */}
       {showAddModal && (
         <div
@@ -1182,7 +1434,7 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
           onClick={e => e.target === e.currentTarget && setShowAddModal(false)}
         >
           <div
-            className="w-full max-w-md jira-card p-6 border shadow-2xl space-y-4 animate-fade-up"
+            className="w-full max-w-xl jira-card p-6 border shadow-2xl space-y-4 animate-fade-up max-h-[92vh] overflow-y-auto"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
@@ -1227,6 +1479,30 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                 />
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Date of Birth *</label>
+                  <input
+                    type="date"
+                    required
+                    value={dob}
+                    onChange={(e) => setDob(e.target.value)}
+                    className="jira-input"
+                  />
+                </div>
+                <div>
+                  <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Personal GmailId *</label>
+                  <input
+                    type="text"
+                    required
+                    value={personalGmailId}
+                    onChange={(e) => setPersonalGmailId(e.target.value)}
+                    placeholder="e.g. maya.chen99@gmail.com"
+                    className="jira-input font-mono"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Departmental Job Role *</label>
                 <input
@@ -1239,36 +1515,48 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                 />
               </div>
 
-              {/* Contributor Role Type Option / Toggle Switch (Full Time Contributor / Intern) */}
+              {/* Contributor Role Type Option / Toggle Switch (Full Time Contributor / Intern / Contract/External Contributor) */}
               <div>
                 <label className="block font-bold mb-1.5 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>
                   Role Type / Category *
                 </label>
 
-                <div className="grid grid-cols-2 gap-2 p-1 rounded-lg border border-slate-700/50 bg-slate-900/40">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1 rounded-lg border border-slate-700/50 bg-slate-900/40">
                   <button
                     type="button"
                     onClick={() => setEmploymentType('Full Time Contributor')}
-                    className={`py-2 px-3 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    className={`py-2 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       employmentType === 'Full Time Contributor'
                         ? 'bg-blue-600 text-white shadow-sm border border-blue-500'
                         : 'bg-transparent text-slate-400 border border-transparent hover:bg-slate-800'
                     }`}
                   >
-                    <Briefcase className="w-3.5 h-3.5" />
-                    <span>Full Time Contributor</span>
+                    <Briefcase className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Full Time Contributor</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setEmploymentType('Intern')}
-                    className={`py-2 px-3 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    className={`py-2 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
                       employmentType === 'Intern'
                         ? 'bg-purple-600 text-white shadow-sm border border-purple-500'
                         : 'bg-transparent text-slate-400 border border-transparent hover:bg-slate-800'
                     }`}
                   >
-                    <Sparkles className="w-3.5 h-3.5" />
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     <span>Intern</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEmploymentType('Contract/External Contributor')}
+                    className={`py-2 px-2.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer text-center leading-tight ${
+                      employmentType === 'Contract/External Contributor'
+                        ? 'bg-amber-600 text-white shadow-sm border border-amber-500'
+                        : 'bg-transparent text-slate-400 border border-transparent hover:bg-slate-800'
+                    }`}
+                  >
+                    <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Contract/External Contributor</span>
                   </button>
                 </div>
               </div>
@@ -1282,7 +1570,8 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="jira-input pl-9 font-mono"
+                    className="jira-input font-mono"
+                    style={{ paddingLeft: '2.25rem' }}
                   />
                 </div>
               </div>

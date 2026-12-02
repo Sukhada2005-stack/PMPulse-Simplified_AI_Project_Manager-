@@ -1,41 +1,177 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
 
+const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/;
+
+// Retrieve organization pool of Contributors & Interns (PM only, strictly excludes PMs & Superusers)
+export const getOrganizationContributorPool = (req, res) => {
+    try {
+        const managerId = req.user.id;
+        const rows = db.prepare(`
+            SELECT
+                u.id,
+                u.full_name,
+                u.role_title,
+                u.salary,
+                u.gmail_id,
+                u.email,
+                u.employment_type,
+                u.dob,
+                u.hometown,
+                u.avatar_url,
+                u.status,
+                CASE
+                    WHEN u.manager_id = ? OR EXISTS (
+                        SELECT 1 FROM pm_workforce pw WHERE pw.manager_id = ? AND pw.user_id = u.id
+                    ) THEN 1
+                    ELSE 0
+                END AS is_added
+            FROM users u
+            WHERE u.user_type = 'employee'
+            ORDER BY u.full_name ASC
+        `).all(managerId, managerId);
+
+        const contributors = [];
+        const interns = [];
+
+        rows.forEach(row => {
+            const jobType = String(row.employment_type || 'Full Time Contributor').trim().toLowerCase();
+            if (jobType.includes('intern')) {
+                interns.push(row);
+            } else {
+                contributors.push(row);
+            }
+        });
+
+        res.json({ contributors, interns });
+    } catch (err) {
+        console.error('Get contributor pool error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+// Assign an existing organization Contributor or Intern into the requesting PM's Workforce Directory
+export const assignContributorToPM = (req, res) => {
+    try {
+        const managerId = req.user.id;
+        const userId = parseInt(req.body?.user_id, 10);
+
+        if (!userId || isNaN(userId)) {
+            return res.status(400).json({ error: 'Valid user_id is required' });
+        }
+
+        const targetUser = db.prepare('SELECT id, full_name, user_type, manager_id FROM users WHERE id = ?').get(userId);
+        if (!targetUser) {
+            return res.status(404).json({ error: 'Contributor not found in Organization Workforce' });
+        }
+
+        if (targetUser.user_type !== 'employee') {
+            return res.status(403).json({ error: 'Only Contributors and Interns can be added to a PM Workforce Directory' });
+        }
+
+        db.prepare('INSERT OR IGNORE INTO pm_workforce (manager_id, user_id) VALUES (?, ?)').run(managerId, userId);
+
+        if (targetUser.manager_id == null) {
+            db.prepare('UPDATE users SET manager_id = ? WHERE id = ?').run(managerId, userId);
+        }
+
+        res.json({
+            message: `${targetUser.full_name} added to your Workforce Directory`,
+            user_id: userId,
+        });
+    } catch (err) {
+        console.error('Assign contributor to PM error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
 // Create new employee (PM only)
 export const createEmployee = (req, res) => {
     try {
-        const { full_name, email, role_title, password, avatar_url, employment_type } = req.body;
-        if (!full_name || !email || !role_title || !password) {
-            return res.status(400).json({ error: 'Full name, email, role title, and initial password are required' });
+        const {
+            full_name,
+            email,
+            role_title,
+            password,
+            avatar_url,
+            employment_type,
+            dob,
+            gmail_id,
+        } = req.body;
+
+        const cleanName = String(full_name || '').trim();
+        const cleanEmail = String(email || '').trim().toLowerCase();
+        const cleanRoleTitle = String(role_title || '').trim();
+        const cleanDob = String(dob || '').trim();
+        const cleanGmail = String(gmail_id || '').trim();
+
+        if (!cleanName || !cleanEmail || !cleanRoleTitle || !password || !cleanDob || !cleanGmail) {
+            return res.status(400).json({
+                error: 'Full name, email, role title, Date of Birth, Personal GmailId, and initial password are required',
+            });
         }
 
-        const cleanEmail = String(email).trim().toLowerCase();
-        const existing = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
-        if (existing) {
-            return res.status(409).json({ error: 'An employee with this email already exists' });
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDob) || isNaN(new Date(cleanDob).getTime())) {
+            return res.status(400).json({ error: 'Date of Birth must be a valid date (YYYY-MM-DD)' });
+        }
+
+        if (!GMAIL_ALPHANUM_REGEX.test(cleanGmail)) {
+            return res.status(400).json({
+                error: 'Personal GmailId must be alphanumeric (e.g. maya.chen99@gmail.com)',
+            });
+        }
+
+        // Prevent duplicate record creation if user already exists in users / Organization Workforce
+        const existingUser = db.prepare(`
+            SELECT id, full_name, email, gmail_id
+            FROM users
+            WHERE LOWER(TRIM(email)) = ?
+               OR LOWER(TRIM(COALESCE(gmail_id, ''))) = ?
+               OR LOWER(TRIM(email)) = ?
+               OR LOWER(TRIM(COALESCE(gmail_id, ''))) = ?
+               OR (LOWER(TRIM(full_name)) = ? AND TRIM(COALESCE(dob, '')) = ?)
+        `).get(
+            cleanEmail,
+            cleanGmail.toLowerCase(),
+            cleanGmail.toLowerCase(),
+            cleanEmail,
+            cleanName.toLowerCase(),
+            cleanDob
+        );
+
+        if (existingUser) {
+            return res.status(409).json({
+                error: `User "${existingUser.full_name}" already exists in the Organization Workforce database. Duplicate records are not allowed — add them from the Organization Workforce list instead.`,
+            });
         }
 
         const password_hash = bcrypt.hashSync(password, 10);
-        const avatar = avatar_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(full_name)}`;
-        const empType = (employment_type && String(employment_type).trim().toLowerCase().includes('intern'))
+        const avatar = avatar_url || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(cleanName)}`;
+        const rawEmpType = String(employment_type || '').trim().toLowerCase();
+        const empType = rawEmpType.includes('intern')
             ? 'Intern'
-            : 'Full Time Contributor';
+            : (rawEmpType.includes('contract') || rawEmpType.includes('external'))
+                ? 'Contract/External Contributor'
+                : 'Full Time Contributor';
 
         const stmt = db.prepare(`
-            INSERT INTO users (email, password_hash, full_name, role_title, employment_type, user_type, status, avatar_url, manager_id, is_first_login)
-            VALUES (?, ?, ?, ?, ?, 'employee', 'active', ?, ?, 0)
+            INSERT INTO users (email, gmail_id, password_hash, full_name, dob, role_title, employment_type, user_type, status, avatar_url, manager_id, is_first_login)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'employee', 'active', ?, ?, 0)
         `);
-        const result = stmt.run(cleanEmail, password_hash, full_name.trim(), role_title.trim(), empType, avatar, req.user.id);
+        const result = stmt.run(cleanEmail, cleanGmail, password_hash, cleanName, cleanDob, cleanRoleTitle, empType, avatar, req.user.id);
         const newEmployeeId = result.lastInsertRowid;
+
+        // Link to requesting PM in pm_workforce
+        db.prepare('INSERT OR IGNORE INTO pm_workforce (manager_id, user_id) VALUES (?, ?)').run(req.user.id, newEmployeeId);
 
         // Initialize personal profile with Contributor's full_name and role_title pre-filled, and all other fields empty
         db.prepare(`
             INSERT INTO user_profiles (user_id, full_name, role_title, experience, about, resume_name, resume_data, skills, avatar_url)
             VALUES (?, ?, ?, '', '', NULL, NULL, '[]', ?)
-        `).run(newEmployeeId, full_name.trim(), role_title.trim(), avatar);
+        `).run(newEmployeeId, cleanName, cleanRoleTitle, avatar);
 
         const newUser = db.prepare(`
-            SELECT id, email, full_name, role_title, employment_type, user_type, status, avatar_url, created_at 
+            SELECT id, email, gmail_id, full_name, dob, role_title, employment_type, salary, user_type, status, avatar_url, created_at 
             FROM users WHERE id = ?
         `).get(newEmployeeId);
 
@@ -49,17 +185,22 @@ export const createEmployee = (req, res) => {
 // Retrieve workforce directory
 export const getEmployees = (req, res) => {
     try {
+        const managerId = req.user.id;
         const employees = db.prepare(`
             SELECT 
-                u.id, u.email, u.full_name, u.role_title, u.employment_type, u.user_type, u.status, u.avatar_url, u.created_at,
-                (SELECT COUNT(*) FROM project_members pm WHERE pm.user_id = u.id) as project_count,
-                (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.has_worked = 1) as green_logs_count,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.has_worked = 0) as blocker_count
+                u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown, u.role_title, u.employment_type, u.salary, u.user_type, u.status, u.avatar_url, u.created_at,
+                (SELECT COUNT(*) FROM project_members pm JOIN projects p ON pm.project_id = p.id WHERE pm.user_id = u.id AND p.manager_id = ?) as project_count,
+                (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND t.manager_id = ? AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 1) as green_logs_count,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 0) as blocker_count
             FROM users u
-            WHERE u.user_type = 'employee' AND u.manager_id = ?
+            WHERE u.user_type = 'employee'
+              AND (
+                  u.manager_id = ?
+                  OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+              )
             ORDER BY u.full_name ASC
-        `).all(req.user.id);
+        `).all(managerId, managerId, managerId, managerId, managerId, managerId);
 
         // Calculate consistency scores
         const enhanced = employees.map(emp => {
@@ -465,14 +606,21 @@ export const getEmployeeAnalytics = async (req, res) => {
     }
 };
 
-// Remove employee (PM only)
+// Remove employee from PM's Workforce Directory (and from system only if not linked elsewhere)
 export const deleteEmployee = (req, res) => {
     try {
         const employeeId = parseInt(req.params.id, 10);
+        const managerId = req.user.id;
 
         const employee = db.prepare(`
-            SELECT id, full_name, user_type FROM users WHERE id = ? AND manager_id = ?
-        `).get(employeeId, req.user.id);
+            SELECT u.id, u.full_name, u.user_type, u.manager_id
+            FROM users u
+            WHERE u.id = ?
+              AND (
+                  u.manager_id = ?
+                  OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+              )
+        `).get(employeeId, managerId, managerId);
 
         if (!employee) {
             return res.status(404).json({ error: 'Employee not found' });
@@ -482,16 +630,25 @@ export const deleteEmployee = (req, res) => {
             return res.status(403).json({ error: 'Cannot remove a non-employee user' });
         }
 
-        // Use a transaction to clean up all related records before deleting the user
         const removeEmployee = db.transaction(() => {
-            // Remove daily logs
-            db.prepare('DELETE FROM daily_logs WHERE user_id = ?').run(employeeId);
-            // Remove task assignments
-            db.prepare('DELETE FROM task_assignees WHERE user_id = ?').run(employeeId);
-            // Remove project memberships
-            db.prepare('DELETE FROM project_members WHERE user_id = ?').run(employeeId);
-            // Delete the user record
-            db.prepare('DELETE FROM users WHERE id = ?').run(employeeId);
+            db.prepare('DELETE FROM pm_workforce WHERE manager_id = ? AND user_id = ?').run(managerId, employeeId);
+
+            // Clean up PM-scoped assignments and project memberships
+            db.prepare('DELETE FROM daily_logs WHERE user_id = ? AND manager_id = ?').run(employeeId, managerId);
+            db.prepare('DELETE FROM task_assignees WHERE user_id = ? AND task_id IN (SELECT id FROM tasks WHERE manager_id = ?)').run(employeeId, managerId);
+            db.prepare('DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE manager_id = ?)').run(employeeId, managerId);
+
+            const remainingPM = db.prepare('SELECT manager_id FROM pm_workforce WHERE user_id = ? LIMIT 1').get(employeeId);
+            if (remainingPM) {
+                if (employee.manager_id === managerId) {
+                    db.prepare('UPDATE users SET manager_id = ? WHERE id = ?').run(remainingPM.manager_id, employeeId);
+                }
+            } else {
+                db.prepare('DELETE FROM daily_logs WHERE user_id = ?').run(employeeId);
+                db.prepare('DELETE FROM task_assignees WHERE user_id = ?').run(employeeId);
+                db.prepare('DELETE FROM project_members WHERE user_id = ?').run(employeeId);
+                db.prepare('DELETE FROM users WHERE id = ?').run(employeeId);
+            }
         });
 
         removeEmployee();
