@@ -18,8 +18,15 @@ const AISummaryHub = lazy(() => import('./components/AISummaryHub'));
 const EmployeeDashboard = lazy(() => import('./components/EmployeeDashboard'));
 const EmployeeDailyLogs = lazy(() => import('./components/EmployeeDailyLogs'));
 const SuperuserDashboard = lazy(() => import('./components/SuperuserDashboard'));
+const OrganizationWorkforce = lazy(() => import('./components/OrganizationWorkforce'));
 const OtherWorkspaces = lazy(() => import('./components/OtherWorkspaces'));
 const PersonalProfile = lazy(() => import('./components/PersonalProfile'));
+
+const VALID_SUPERUSER_TABS = new Set([
+  'superuser_hub',
+  'organization_workforce',
+  'personal_profile',
+]);
 
 const VALID_PM_TABS = new Set([
   'dashboard',
@@ -207,7 +214,7 @@ function MainApp() {
       if (!isPM && user.user_type !== 'superuser' && activeTab !== 'employee_dash' && activeTab !== 'employee_daily_logs' && activeTab !== 'personal_profile') {
         setActiveTab('employee_dash');
       }
-      if (user.user_type === 'superuser' && activeTab !== 'superuser_hub' && activeTab !== 'personal_profile') {
+      if (user.user_type === 'superuser' && !VALID_SUPERUSER_TABS.has(activeTab)) {
         setActiveTab('superuser_hub');
       }
     } else if (!loading && !user) {
@@ -354,6 +361,7 @@ function MainApp() {
     employee_dash:   'My Tasks & Daily Log',
     employee_daily_logs: 'Daily Logs',
     personal_profile: 'Personal Profile',
+    organization_workforce: 'Organization Workforce',
   };
   const pageTitle = user.user_type === 'superuser' ? 'Superuser Hub' : (pageTitles[activeTab] || 'PulsePM');
 
@@ -672,7 +680,9 @@ function MainApp() {
             )}
 
             {/* Superuser View */}
-            {user?.user_type === 'superuser' && activeTab !== 'personal_profile' && <SuperuserDashboard />}
+            {user?.user_type === 'superuser' && activeTab !== 'personal_profile' && (
+              activeTab === 'organization_workforce' ? <OrganizationWorkforce /> : <SuperuserDashboard />
+            )}
 
             {/* Employee View */}
             {!isPM && user?.user_type !== 'superuser' && activeTab !== 'personal_profile' && (

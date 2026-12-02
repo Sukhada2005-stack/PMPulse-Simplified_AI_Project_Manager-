@@ -30,6 +30,7 @@ export default function SuperuserDashboard() {
   // New PM form
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [designation, setDesignation] = useState('');
   const [password, setPassword] = useState('password123');
   const [submitting, setSubmitting] = useState(false);
 
@@ -129,12 +130,14 @@ export default function SuperuserDashboard() {
       await api.pms.create({
         full_name: fullName,
         email,
+        role_title: designation,
         password
       });
       alert(`Project Manager profile for ${fullName} created successfully!`);
       setShowAddModal(false);
       setFullName('');
       setEmail('');
+      setDesignation('');
       setPassword('password123');
       fetchPMs();
     } catch (err) {
@@ -245,7 +248,7 @@ export default function SuperuserDashboard() {
                         <h3 className="font-bold text-sm" style={{ color: 'var(--color-text-1)' }}>
                           {pm.full_name}
                         </h3>
-                        <p className="text-xs font-medium text-[var(--accent-gold)] mt-0.5">{pm.role_title}</p>
+                        <p className="text-xs font-medium text-[var(--accent-gold)] mt-0.5">{pm.role_title || 'NULL'}</p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -352,6 +355,17 @@ export default function SuperuserDashboard() {
               </div>
 
               <div>
+                <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Designation</label>
+                <input
+                  type="text"
+                  value={designation}
+                  onChange={(e) => setDesignation(e.target.value)}
+                  placeholder="e.g. Senior Project Director"
+                  className="jira-input"
+                />
+              </div>
+
+              <div>
                 <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Initial Password *</label>
                 <div className="relative">
                   <Key className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -360,7 +374,8 @@ export default function SuperuserDashboard() {
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="jira-input pl-9 font-mono"
+                    className="jira-input font-mono"
+                    style={{ paddingLeft: '2.25rem' }}
                   />
                 </div>
               </div>

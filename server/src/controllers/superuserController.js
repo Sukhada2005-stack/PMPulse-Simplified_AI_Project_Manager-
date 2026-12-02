@@ -3,7 +3,7 @@ import db from '../db/database.js';
 
 export const createPM = (req, res) => {
     try {
-        const { full_name, email, password } = req.body;
+        const { full_name, email, password, role_title, designation } = req.body;
         if (!full_name || !email || !password) {
             return res.status(400).json({ error: 'Full name, email, and password are required' });
         }
@@ -15,19 +15,21 @@ export const createPM = (req, res) => {
         }
 
         const password_hash = bcrypt.hashSync(password, 10);
+        const rawDesig = role_title !== undefined ? role_title : designation;
+        const cleanDesignation = String(rawDesig || '').trim();
         
         const stmt = db.prepare(`
             INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, is_first_login)
-            VALUES (?, ?, ?, 'Project Manager', 'pm', 'active', 1)
+            VALUES (?, ?, ?, ?, 'pm', 'active', 1)
         `);
-        const result = stmt.run(cleanEmail, password_hash, full_name.trim());
+        const result = stmt.run(cleanEmail, password_hash, full_name.trim(), cleanDesignation);
         const newPMId = result.lastInsertRowid;
 
-        // Initialize personal profile with PM's full_name pre-filled and all other fields empty
+        // Initialize personal profile with PM's full_name and designation pre-filled
         db.prepare(`
             INSERT INTO user_profiles (user_id, full_name, role_title, experience, about, resume_name, resume_data, skills)
-            VALUES (?, ?, '', '', '', NULL, NULL, '[]')
-        `).run(newPMId, full_name.trim());
+            VALUES (?, ?, ?, '', '', NULL, NULL, '[]')
+        `).run(newPMId, full_name.trim(), cleanDesignation);
 
         const newPM = db.prepare(`
             SELECT id, email, full_name, role_title, user_type, status, created_at 
@@ -223,6 +225,331 @@ export const getPMWorkforce = (req, res) => {
         res.json({ employees });
     } catch (err) {
         console.error('Get PM workforce error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+const ALLOWED_ORG_USER_TYPES = new Set(['superuser', 'pm', 'employee']);
+const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/;
+
+export const getOrganizationWorkforce = (req, res) => {
+    try {
+        const members = db.prepare(`
+            SELECT
+                u.id,
+                u.email,
+                u.gmail_id,
+                u.full_name,
+                u.dob,
+                u.hometown,
+                u.role_title,
+                u.employment_type,
+                u.salary,
+                u.user_type,
+                u.status,
+                u.avatar_url,
+                u.manager_id,
+                u.created_at,
+                m.full_name AS manager_name
+            FROM users u
+            LEFT JOIN users m ON u.manager_id = m.id
+            ORDER BY
+                CASE u.user_type
+                    WHEN 'superuser' THEN 1
+                    WHEN 'pm' THEN 2
+                    ELSE 3
+                END ASC,
+                u.created_at DESC,
+                u.full_name ASC
+        `).all();
+
+        const summary = {
+            total: members.length,
+            superusers: members.filter(m => m.user_type === 'superuser').length,
+            pms: members.filter(m => m.user_type === 'pm').length,
+            contributors: members.filter(m => m.user_type === 'employee').length,
+        };
+
+        res.json({ members, summary });
+    } catch (err) {
+        console.error('Get organization workforce error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+export const createOrganizationEmployee = (req, res) => {
+    try {
+        const {
+            full_name,
+            dob,
+            hometown,
+            role_title,
+            employment_type,
+            salary,
+            gmail_id,
+            email,
+            user_type,
+            manager_id,
+            password,
+        } = req.body;
+
+        const cleanName = String(full_name || '').trim();
+        const cleanDesignation = String(role_title || '').trim();
+        const cleanHometown = String(hometown || '').trim();
+        const cleanGmail = String(gmail_id || '').trim();
+        const cleanJobType = String(employment_type || '').trim() || 'Full Time Contributor';
+        const cleanDob = String(dob || '').trim();
+
+        if (!cleanName || !cleanHometown || !cleanDob || !cleanGmail) {
+            return res.status(400).json({
+                error: 'Name, DOB, HomeTown, Salary, and gmailId are required',
+            });
+        }
+
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDob) || isNaN(new Date(cleanDob).getTime())) {
+            return res.status(400).json({ error: 'DOB must be a valid date (YYYY-MM-DD)' });
+        }
+
+        if (!GMAIL_ALPHANUM_REGEX.test(cleanGmail)) {
+            return res.status(400).json({
+                error: 'gmailId must be alphanumeric (e.g. john.doe25 or john.doe25@gmail.com)',
+            });
+        }
+
+        if (salary === undefined || salary === null || String(salary).trim() === '') {
+            return res.status(400).json({ error: 'Salary is required' });
+        }
+        const parsedSalary = Number(salary);
+        if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+            return res.status(400).json({ error: 'Salary must be a valid non-negative decimal number' });
+        }
+        const normalizedSalary = Math.round(parsedSalary * 100) / 100;
+
+        const normalizedUserType = ALLOWED_ORG_USER_TYPES.has(String(user_type || '').trim().toLowerCase())
+            ? String(user_type).trim().toLowerCase()
+            : 'employee';
+
+        const derivedLoginEmail = String(email || '').trim().toLowerCase()
+            || (cleanGmail.includes('@')
+                ? cleanGmail.toLowerCase()
+                : `${cleanGmail.replace(/[^a-zA-Z0-9._+-]/g, '').toLowerCase()}@gmail.com`);
+
+        const existingEmail = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').get(derivedLoginEmail);
+        if (existingEmail) {
+            return res.status(409).json({ error: 'A user with this login email already exists' });
+        }
+
+        const existingGmail = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(gmail_id)) = ?').get(cleanGmail.toLowerCase());
+        if (existingGmail) {
+            return res.status(409).json({ error: 'A user with this gmailId already exists' });
+        }
+
+        let resolvedManagerId = null;
+        if (normalizedUserType === 'employee' && manager_id != null && String(manager_id).trim() !== '') {
+            const mgr = db.prepare("SELECT id, user_type FROM users WHERE id = ?").get(Number(manager_id));
+            if (!mgr || (mgr.user_type !== 'pm' && mgr.user_type !== 'superuser')) {
+                return res.status(400).json({ error: 'Selected reporting manager was not found' });
+            }
+            resolvedManagerId = mgr.id;
+        }
+
+        const rawPassword = String(password || '').trim() || 'password123';
+        const password_hash = bcrypt.hashSync(rawPassword, 10);
+
+        const stmt = db.prepare(`
+            INSERT INTO users (
+                email, gmail_id, password_hash, full_name, dob, hometown,
+                role_title, employment_type, salary, user_type, status,
+                manager_id, is_first_login
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 0)
+        `);
+        const result = stmt.run(
+            derivedLoginEmail,
+            cleanGmail,
+            password_hash,
+            cleanName,
+            cleanDob,
+            cleanHometown,
+            cleanDesignation,
+            cleanJobType,
+            normalizedSalary,
+            normalizedUserType,
+            resolvedManagerId
+        );
+        const newUserId = result.lastInsertRowid;
+
+        db.prepare(`
+            INSERT INTO user_profiles (user_id, full_name, role_title, experience, about, resume_name, resume_data, skills)
+            VALUES (?, ?, ?, '', '', NULL, NULL, '[]')
+        `).run(newUserId, cleanName, cleanDesignation);
+
+        const member = db.prepare(`
+            SELECT
+                u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown,
+                u.role_title, u.employment_type, u.salary, u.user_type, u.status,
+                u.avatar_url, u.manager_id, u.created_at, m.full_name AS manager_name
+            FROM users u
+            LEFT JOIN users m ON u.manager_id = m.id
+            WHERE u.id = ?
+        `).get(newUserId);
+
+        res.status(201).json({
+            message: 'Organization workforce member added successfully',
+            member,
+        });
+    } catch (err) {
+        console.error('Create organization employee error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+export const updateOrganizationEmployee = (req, res) => {
+    try {
+        const { id } = req.params;
+        const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+        if (!existing) {
+            return res.status(404).json({ error: 'Workforce member not found' });
+        }
+
+        const {
+            full_name,
+            dob,
+            hometown,
+            role_title,
+            employment_type,
+            salary,
+            gmail_id,
+            user_type,
+            manager_id,
+            status,
+        } = req.body;
+
+        const updates = [];
+        const params = [];
+
+        if (full_name !== undefined) {
+            const cleanName = String(full_name).trim();
+            if (!cleanName) return res.status(400).json({ error: 'Name cannot be empty' });
+            updates.push('full_name = ?');
+            params.push(cleanName);
+        }
+
+        if (dob !== undefined) {
+            const cleanDob = String(dob || '').trim();
+            if (cleanDob && (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDob) || isNaN(new Date(cleanDob).getTime()))) {
+                return res.status(400).json({ error: 'DOB must be a valid date (YYYY-MM-DD)' });
+            }
+            updates.push('dob = ?');
+            params.push(cleanDob || null);
+        }
+
+        if (hometown !== undefined) {
+            updates.push('hometown = ?');
+            params.push(String(hometown || '').trim() || null);
+        }
+
+        if (role_title !== undefined) {
+            const cleanDesig = String(role_title || '').trim();
+            updates.push('role_title = ?');
+            params.push(cleanDesig);
+        }
+
+        if (employment_type !== undefined) {
+            updates.push('employment_type = ?');
+            params.push(String(employment_type || '').trim() || 'Full Time Contributor');
+        }
+
+        if (salary !== undefined) {
+            if (salary === null || String(salary).trim() === '') {
+                updates.push('salary = ?');
+                params.push(null);
+            } else {
+                const parsedSalary = Number(salary);
+                if (!Number.isFinite(parsedSalary) || parsedSalary < 0) {
+                    return res.status(400).json({ error: 'Salary must be a valid non-negative decimal number' });
+                }
+                updates.push('salary = ?');
+                params.push(Math.round(parsedSalary * 100) / 100);
+            }
+        }
+
+        if (gmail_id !== undefined) {
+            const cleanGmail = String(gmail_id || '').trim();
+            if (cleanGmail && !GMAIL_ALPHANUM_REGEX.test(cleanGmail)) {
+                return res.status(400).json({ error: 'gmailId must be alphanumeric (e.g. name123 or name123@gmail.com)' });
+            }
+            if (cleanGmail) {
+                const dup = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(gmail_id)) = ? AND id != ?').get(cleanGmail.toLowerCase(), id);
+                if (dup) {
+                    return res.status(409).json({ error: 'Another user already uses this gmailId' });
+                }
+            }
+            updates.push('gmail_id = ?');
+            params.push(cleanGmail || null);
+        }
+
+        let effectiveUserType = existing.user_type;
+        if (user_type !== undefined) {
+            const normType = String(user_type).trim().toLowerCase();
+            if (!ALLOWED_ORG_USER_TYPES.has(normType)) {
+                return res.status(400).json({ error: 'Invalid role user_type' });
+            }
+            effectiveUserType = normType;
+            updates.push('user_type = ?');
+            params.push(normType);
+        }
+
+        if (manager_id !== undefined || user_type !== undefined) {
+            if (effectiveUserType !== 'employee') {
+                updates.push('manager_id = ?');
+                params.push(null);
+            } else if (manager_id !== undefined) {
+                if (manager_id === null || String(manager_id).trim() === '') {
+                    updates.push('manager_id = ?');
+                    params.push(null);
+                } else {
+                    const mgr = db.prepare('SELECT id, user_type FROM users WHERE id = ?').get(Number(manager_id));
+                    if (!mgr || (mgr.user_type !== 'pm' && mgr.user_type !== 'superuser')) {
+                        return res.status(400).json({ error: 'Selected reporting manager was not found' });
+                    }
+                    updates.push('manager_id = ?');
+                    params.push(mgr.id);
+                }
+            }
+        }
+
+        if (status !== undefined) {
+            const normStatus = String(status).trim().toLowerCase() === 'inactive' ? 'inactive' : 'active';
+            updates.push('status = ?');
+            params.push(normStatus);
+        }
+
+        if (updates.length > 0) {
+            params.push(id);
+            db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+
+            if (full_name !== undefined) {
+                db.prepare('UPDATE user_profiles SET full_name = ? WHERE user_id = ?').run(String(full_name).trim(), id);
+            }
+            if (role_title !== undefined) {
+                db.prepare('UPDATE user_profiles SET role_title = ? WHERE user_id = ?').run(String(role_title).trim(), id);
+            }
+        }
+
+        const member = db.prepare(`
+            SELECT
+                u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown,
+                u.role_title, u.employment_type, u.salary, u.user_type, u.status,
+                u.avatar_url, u.manager_id, u.created_at, m.full_name AS manager_name
+            FROM users u
+            LEFT JOIN users m ON u.manager_id = m.id
+            WHERE u.id = ?
+        `).get(id);
+
+        res.json({ message: 'Workforce record updated successfully', member });
+    } catch (err) {
+        console.error('Update organization employee error:', err);
         res.status(500).json({ error: err.message });
     }
 };

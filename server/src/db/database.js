@@ -58,14 +58,26 @@ try {
   console.error('Migration notice (tasks columns):', e.message);
 }
 
-// Migration: Ensure users table has employment_type column
+// Migration: Ensure users table has employment_type, dob, hometown, salary, gmail_id columns
 try {
   const userCols = db.pragma('table_info(users)').map(col => col.name);
   if (!userCols.includes('employment_type')) {
     db.exec("ALTER TABLE users ADD COLUMN employment_type TEXT DEFAULT 'Full Time Contributor'");
   }
+  if (!userCols.includes('dob')) {
+    db.exec("ALTER TABLE users ADD COLUMN dob DATE");
+  }
+  if (!userCols.includes('hometown')) {
+    db.exec("ALTER TABLE users ADD COLUMN hometown TEXT");
+  }
+  if (!userCols.includes('salary')) {
+    db.exec("ALTER TABLE users ADD COLUMN salary REAL");
+  }
+  if (!userCols.includes('gmail_id')) {
+    db.exec("ALTER TABLE users ADD COLUMN gmail_id TEXT");
+  }
 } catch (e) {
-  console.error('Migration notice (users.employment_type):', e.message);
+  console.error('Migration notice (users HR columns):', e.message);
 }
 
 // Migration: Ensure user_profiles table exists

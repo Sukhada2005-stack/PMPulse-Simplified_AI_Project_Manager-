@@ -21,6 +21,7 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
 
   const superuserNavItems = [
     { id: 'superuser_hub', label: 'Superuser Hub', icon: ShieldCheck, highlight: true },
+    { id: 'organization_workforce', label: 'Organization Workforce', icon: Users },
   ];
 
   const pmNavItems = [
@@ -134,7 +135,7 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
         {/* Nav Items */}
         {navItems.map(item => {
           const Icon = item.icon;
-          const isActive = isSuperuser ? true : activeTab === item.id;
+          const isActive = activeTab === item.id;
           const accent = item.highlight ? '#eeb20d' : undefined;
           return (
             <button

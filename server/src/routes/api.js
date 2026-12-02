@@ -5,7 +5,7 @@ import { createProject, getProjects, getProjectById, createTask, getMyTasks, add
 import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getActiveBlockers, parseVoiceStandup } from '../controllers/dailyLogController.js';
 import { generateSummary } from '../controllers/aiController.js';
 import { getProjectMessages, getProjectUnreadCount, sendProjectMessage, markProjectMessagesSeen } from '../controllers/chatController.js';
-import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce } from '../controllers/superuserController.js';
+import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce, getOrganizationWorkforce, createOrganizationEmployee, updateOrganizationEmployee } from '../controllers/superuserController.js';
 import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '../controllers/copilotController.js';
 import { generateExecutiveReport } from '../controllers/reportController.js';
 import { getMyProfile, updateMyProfile, downloadMyResume } from '../controllers/profileController.js';
@@ -45,6 +45,9 @@ router.get('/pms/:id/workforce', authenticateToken, requireSuperuser, getPMWorkf
 router.put('/pms/:id', authenticateToken, requireSuperuser, updatePM);
 router.patch('/pms/:id', authenticateToken, requireSuperuser, updatePM);
 router.delete('/pms/:id', authenticateToken, requireSuperuser, deletePM);
+router.get('/organization-workforce', authenticateToken, requireSuperuser, getOrganizationWorkforce);
+router.post('/organization-workforce', authenticateToken, requireSuperuser, createOrganizationEmployee);
+router.put('/organization-workforce/:id', authenticateToken, requireSuperuser, updateOrganizationEmployee);
 
 // --- Project Operations ---
 router.post('/projects', authenticateToken, requirePM, createProject);

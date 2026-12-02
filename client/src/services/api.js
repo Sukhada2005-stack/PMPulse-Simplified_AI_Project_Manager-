@@ -98,6 +98,17 @@ export const api = {
     }),
     remove: (id) => request(`/pms/${id}`, { method: 'DELETE' })
   },
+  organizationWorkforce: {
+    getAll: () => request('/organization-workforce'),
+    create: (data) => request('/organization-workforce', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    }),
+    update: (id, data) => request(`/organization-workforce/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    })
+  },
   projects: {
     getAll: () => request('/projects'),
     getAllTasks: () => request('/projects/all/tasks'),
