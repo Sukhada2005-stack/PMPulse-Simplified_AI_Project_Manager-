@@ -173,3 +173,20 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- Permanent append-only Audit Log (no cascading deletes so history survives deletions)
+CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id INTEGER,
+    actor_name TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action_type TEXT NOT NULL,
+    action_label TEXT NOT NULL,
+    action_category TEXT CHECK(action_category IN ('created', 'updated', 'deleted')) NOT NULL,
+    target_type TEXT NOT NULL,
+    target_id INTEGER,
+    target_name TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    details TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

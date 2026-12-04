@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
+import { recordAuditLog, formatActorRole } from '../utils/auditLogger.js';
 
 export const createPM = (req, res) => {
     try {
@@ -40,6 +41,24 @@ export const createPM = (req, res) => {
             FROM users WHERE id = ?
         `).get(newPMId);
 
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'PM_CREATED',
+            actionLabel: 'Created',
+            actionCategory: 'created',
+            targetType: 'PM',
+            targetId: newPM.id,
+            targetName: newPM.full_name,
+            summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) created Project Manager ${newPM.full_name}`,
+            details: {
+                pm_id: newPM.id,
+                email: newPM.email,
+                designation: newPM.role_title || 'NULL',
+                job_type: newPM.employment_type,
+                status: newPM.status,
+            },
+        });
+
         res.status(201).json({ message: 'Project Manager created successfully', pm: newPM });
     } catch (err) {
         console.error('Create PM error:', err);
@@ -66,11 +85,30 @@ export const getPMs = (req, res) => {
 export const deletePM = (req, res) => {
     try {
         const { id } = req.params;
-        const pm = db.prepare('SELECT user_type FROM users WHERE id = ?').get(id);
+        const pm = db.prepare('SELECT id, full_name, email, role_title, employment_type, user_type, status FROM users WHERE id = ?').get(id);
         if (!pm) return res.status(404).json({ error: 'User not found' });
         if (pm.user_type !== 'pm') return res.status(400).json({ error: 'User is not a Project Manager' });
         
         db.prepare('DELETE FROM users WHERE id = ?').run(id);
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'PM_REMOVED',
+            actionLabel: 'Removed',
+            actionCategory: 'deleted',
+            targetType: 'PM',
+            targetId: pm.id,
+            targetName: pm.full_name,
+            summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) removed Project Manager ${pm.full_name}`,
+            details: {
+                pm_id: pm.id,
+                email: pm.email,
+                designation: pm.role_title || 'NULL',
+                job_type: pm.employment_type || 'Full Time Contributor',
+                status: pm.status,
+            },
+        });
+
         res.json({ message: 'Project Manager deleted successfully' });
     } catch (err) {
         console.error('Delete PM error:', err);
@@ -83,7 +121,7 @@ export const updatePM = (req, res) => {
         const { id } = req.params;
         const { full_name, email, status, role_title } = req.body;
 
-        const pm = db.prepare('SELECT id, user_type FROM users WHERE id = ?').get(id);
+        const pm = db.prepare('SELECT id, full_name, email, role_title, employment_type, user_type, status FROM users WHERE id = ?').get(id);
         if (!pm) return res.status(404).json({ error: 'User not found' });
         if (pm.user_type !== 'pm') return res.status(400).json({ error: 'User is not a Project Manager' });
 
@@ -125,9 +163,40 @@ export const updatePM = (req, res) => {
         }
 
         const updatedPM = db.prepare(`
-            SELECT id, email, full_name, role_title, user_type, status, created_at 
+            SELECT id, email, full_name, role_title, employment_type, user_type, status, created_at 
             FROM users WHERE id = ?
         `).get(id);
+
+        const changes = [];
+        if (updatedPM.full_name !== pm.full_name) {
+            changes.push({ field: 'Full Name', oldValue: pm.full_name, newValue: updatedPM.full_name });
+        }
+        if (updatedPM.email !== pm.email) {
+            changes.push({ field: 'Email', oldValue: pm.email, newValue: updatedPM.email });
+        }
+        if ((updatedPM.role_title || '') !== (pm.role_title || '')) {
+            changes.push({ field: 'Role Title', oldValue: pm.role_title || 'NULL', newValue: updatedPM.role_title || 'NULL' });
+        }
+        if (updatedPM.status !== pm.status) {
+            changes.push({ field: 'Status', oldValue: pm.status, newValue: updatedPM.status });
+        }
+
+        if (changes.length > 0) {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'PM_UPDATED',
+                actionLabel: 'Updated',
+                actionCategory: 'updated',
+                targetType: 'PM',
+                targetId: updatedPM.id,
+                targetName: updatedPM.full_name,
+                summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) updated Project Manager ${updatedPM.full_name}`,
+                details: {
+                    pm_id: updatedPM.id,
+                    changes,
+                },
+            });
+        }
 
         res.json({ message: 'Project Manager updated successfully', pm: updatedPM });
     } catch (err) {
@@ -402,6 +471,26 @@ export const createOrganizationEmployee = (req, res) => {
             WHERE u.id = ?
         `).get(newUserId);
 
+        if (member.user_type === 'pm') {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'PM_CREATED',
+                actionLabel: 'Created',
+                actionCategory: 'created',
+                targetType: 'PM',
+                targetId: member.id,
+                targetName: member.full_name,
+                summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) created Project Manager ${member.full_name}`,
+                details: {
+                    pm_id: member.id,
+                    email: member.email,
+                    designation: member.role_title || 'NULL',
+                    job_type: member.employment_type,
+                    source: 'Organization Workforce',
+                },
+            });
+        }
+
         res.status(201).json({
             message: 'Organization workforce member added successfully',
             member,
@@ -554,6 +643,47 @@ export const updateOrganizationEmployee = (req, res) => {
             LEFT JOIN users m ON u.manager_id = m.id
             WHERE u.id = ?
         `).get(id);
+
+        if (existing.user_type === 'pm' || member.user_type === 'pm') {
+            const changes = [];
+            if (member.full_name !== existing.full_name) {
+                changes.push({ field: 'Name', oldValue: existing.full_name, newValue: member.full_name });
+            }
+            if ((member.role_title || '') !== (existing.role_title || '')) {
+                changes.push({ field: 'Designation', oldValue: existing.role_title || 'NULL', newValue: member.role_title || 'NULL' });
+            }
+            if ((member.employment_type || '') !== (existing.employment_type || '')) {
+                changes.push({ field: 'Job Type', oldValue: existing.employment_type || '—', newValue: member.employment_type || '—' });
+            }
+            if (member.status !== existing.status) {
+                changes.push({ field: 'Status', oldValue: existing.status, newValue: member.status });
+            }
+            if (member.salary !== existing.salary) {
+                changes.push({ field: 'Salary', oldValue: existing.salary ?? 'Not set', newValue: member.salary ?? 'Not set' });
+            }
+            if ((member.hometown || '') !== (existing.hometown || '')) {
+                changes.push({ field: 'Home Town', oldValue: existing.hometown || 'Not set', newValue: member.hometown || 'Not set' });
+            }
+            if ((member.dob || '') !== (existing.dob || '')) {
+                changes.push({ field: 'DOB', oldValue: existing.dob || 'Not set', newValue: member.dob || 'Not set' });
+            }
+            if ((member.gmail_id || '') !== (existing.gmail_id || '')) {
+                changes.push({ field: 'gmailId', oldValue: existing.gmail_id || existing.email, newValue: member.gmail_id || member.email });
+            }
+            if (changes.length > 0) {
+                recordAuditLog({
+                    actor: req.user,
+                    actionType: 'PM_UPDATED',
+                    actionLabel: 'Updated',
+                    actionCategory: 'updated',
+                    targetType: 'PM',
+                    targetId: member.id,
+                    targetName: member.full_name,
+                    summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) updated Project Manager ${member.full_name}`,
+                    details: { pm_id: member.id, changes },
+                });
+            }
+        }
 
         res.json({ message: 'Workforce record updated successfully', member });
     } catch (err) {

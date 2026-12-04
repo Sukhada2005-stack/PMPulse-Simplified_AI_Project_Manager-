@@ -1,5 +1,6 @@
 import db from '../db/database.js';
 import * as xlsx from 'xlsx';
+import { recordAuditLog, formatActorRole } from '../utils/auditLogger.js';
 
 const normalizeTaskTitle = (str) => {
     if (!str) return '';
@@ -262,7 +263,7 @@ export const addProjectMember = (req, res) => {
             return res.status(404).json({ error: 'Project not found' });
         }
 
-        const employee = db.prepare(`SELECT id, full_name FROM users WHERE id = ? AND user_type = 'employee'`).get(user_id);
+        const employee = db.prepare(`SELECT id, full_name, email, role_title FROM users WHERE id = ? AND user_type = 'employee'`).get(user_id);
         if (!employee) {
             return res.status(404).json({ error: 'Employee not found' });
         }
@@ -274,6 +275,25 @@ export const addProjectMember = (req, res) => {
         }
 
         db.prepare('INSERT INTO project_members (project_id, user_id) VALUES (?, ?)').run(projectId, user_id);
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'MEMBER_ADDED',
+            actionLabel: 'Added',
+            actionCategory: 'created',
+            targetType: 'Project',
+            targetId: project.id,
+            targetName: `${employee.full_name} • ${project.title}`,
+            summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) added ${employee.full_name} to project ${project.title}`,
+            details: {
+                project_id: project.id,
+                project_title: project.title,
+                member_id: employee.id,
+                member_name: employee.full_name,
+                member_email: employee.email,
+                member_role: employee.role_title,
+            },
+        });
 
         res.status(201).json({ message: `${employee.full_name} has been added to "${project.title}" successfully.` });
     } catch (err) {
@@ -335,10 +355,72 @@ export const updateProject = (req, res) => {
         }
 
         if (Array.isArray(member_ids)) {
+            const beforeMembers = db.prepare(`
+                SELECT pm.user_id, u.full_name, u.email, u.role_title
+                FROM project_members pm
+                JOIN users u ON pm.user_id = u.id
+                WHERE pm.project_id = ?
+            `).all(projectId);
+            const beforeIds = new Set(beforeMembers.map(m => Number(m.user_id)));
+            const normalizedNextIds = Array.from(new Set(member_ids.map(uid => Number(uid)).filter(uid => Number.isFinite(uid))));
+            const nextIdsSet = new Set(normalizedNextIds);
+
             db.prepare('DELETE FROM project_members WHERE project_id = ?').run(projectId);
             const insertMember = db.prepare('INSERT OR IGNORE INTO project_members (project_id, user_id) VALUES (?, ?)');
-            member_ids.forEach(uid => {
+            normalizedNextIds.forEach(uid => {
                 insertMember.run(projectId, uid);
+            });
+
+            const projectInfo = db.prepare('SELECT id, title FROM projects WHERE id = ?').get(projectId);
+            const projectTitle = projectInfo?.title || `Project #${projectId}`;
+
+            normalizedNextIds.forEach(uid => {
+                if (!beforeIds.has(uid)) {
+                    const addedUser = db.prepare('SELECT id, full_name, email, role_title FROM users WHERE id = ?').get(uid);
+                    if (addedUser) {
+                        recordAuditLog({
+                            actor: req.user,
+                            actionType: 'MEMBER_ADDED',
+                            actionLabel: 'Added',
+                            actionCategory: 'created',
+                            targetType: 'Project',
+                            targetId: projectId,
+                            targetName: `${addedUser.full_name} • ${projectTitle}`,
+                            summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) added ${addedUser.full_name} to project ${projectTitle}`,
+                            details: {
+                                project_id: projectId,
+                                project_title: projectTitle,
+                                member_id: addedUser.id,
+                                member_name: addedUser.full_name,
+                                member_email: addedUser.email,
+                                member_role: addedUser.role_title,
+                            },
+                        });
+                    }
+                }
+            });
+
+            beforeMembers.forEach(removedUser => {
+                if (!nextIdsSet.has(Number(removedUser.user_id))) {
+                    recordAuditLog({
+                        actor: req.user,
+                        actionType: 'MEMBER_REMOVED',
+                        actionLabel: 'Removed',
+                        actionCategory: 'deleted',
+                        targetType: 'Project',
+                        targetId: projectId,
+                        targetName: `${removedUser.full_name} • ${projectTitle}`,
+                        summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) removed ${removedUser.full_name} from project ${projectTitle}`,
+                        details: {
+                            project_id: projectId,
+                            project_title: projectTitle,
+                            member_id: removedUser.user_id,
+                            member_name: removedUser.full_name,
+                            member_email: removedUser.email,
+                            member_role: removedUser.role_title,
+                        },
+                    });
+                }
             });
         }
 
@@ -355,10 +437,13 @@ export const deleteProject = (req, res) => {
     try {
         const projectId = parseInt(req.params.id, 10);
 
-        const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        const project = db.prepare('SELECT id, title, description, category, priority, status, start_date, end_date FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
+
+        const taskCountRow = db.prepare('SELECT COUNT(*) as cnt FROM tasks WHERE project_id = ?').get(projectId);
+        const memberCountRow = db.prepare('SELECT COUNT(*) as cnt FROM project_members WHERE project_id = ?').get(projectId);
 
         // Delete associated records first (due to lack of ON DELETE CASCADE in SQLite setup)
         db.prepare('DELETE FROM daily_logs WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?)').run(projectId);
@@ -369,6 +454,28 @@ export const deleteProject = (req, res) => {
 
         // Finally delete the project
         db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'PROJECT_DELETED',
+            actionLabel: 'Deleted',
+            actionCategory: 'deleted',
+            targetType: 'Project',
+            targetId: project.id,
+            targetName: project.title,
+            summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) deleted project ${project.title}`,
+            details: {
+                project_id: project.id,
+                title: project.title,
+                category: project.category,
+                priority: project.priority,
+                status: project.status,
+                start_date: project.start_date,
+                end_date: project.end_date,
+                tasks_removed: taskCountRow?.cnt || 0,
+                members_unlinked: memberCountRow?.cnt || 0,
+            },
+        });
 
         res.json({ message: 'Project deleted successfully' });
     } catch (err) {
@@ -383,10 +490,13 @@ export const removeProjectMember = (req, res) => {
         const projectId = parseInt(req.params.id, 10);
         const userId = parseInt(req.params.userId, 10);
 
-        const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        const project = db.prepare('SELECT id, title FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
+
+        const existingMembership = db.prepare('SELECT id FROM project_members WHERE project_id = ? AND user_id = ?').get(projectId, userId);
+        const memberUser = db.prepare('SELECT id, full_name, email, role_title FROM users WHERE id = ?').get(userId);
 
         // Use a transaction to clean up all related records for this user in this project
         const removeMemberTransaction = db.transaction(() => {
@@ -397,6 +507,28 @@ export const removeProjectMember = (req, res) => {
         });
 
         removeMemberTransaction();
+
+        if (existingMembership) {
+            const memberName = memberUser?.full_name || `Member #${userId}`;
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'MEMBER_REMOVED',
+                actionLabel: 'Removed',
+                actionCategory: 'deleted',
+                targetType: 'Project',
+                targetId: project.id,
+                targetName: `${memberName} • ${project.title}`,
+                summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) removed ${memberName} from project ${project.title}`,
+                details: {
+                    project_id: project.id,
+                    project_title: project.title,
+                    member_id: userId,
+                    member_name: memberName,
+                    member_email: memberUser?.email || null,
+                    member_role: memberUser?.role_title || null,
+                },
+            });
+        }
 
         res.json({ message: 'Member removed from project successfully' });
     } catch (err) {

@@ -19,12 +19,14 @@ const EmployeeDashboard = lazy(() => import('./components/EmployeeDashboard'));
 const EmployeeDailyLogs = lazy(() => import('./components/EmployeeDailyLogs'));
 const SuperuserDashboard = lazy(() => import('./components/SuperuserDashboard'));
 const OrganizationWorkforce = lazy(() => import('./components/OrganizationWorkforce'));
+const AuditLog = lazy(() => import('./components/AuditLog'));
 const OtherWorkspaces = lazy(() => import('./components/OtherWorkspaces'));
 const PersonalProfile = lazy(() => import('./components/PersonalProfile'));
 
 const VALID_SUPERUSER_TABS = new Set([
   'superuser_hub',
   'organization_workforce',
+  'audit_log',
   'personal_profile',
 ]);
 
@@ -362,6 +364,7 @@ function MainApp() {
     employee_daily_logs: 'Daily Logs',
     personal_profile: 'Personal Profile',
     organization_workforce: 'Organization Workforce',
+    audit_log: 'Audit Log',
   };
   const pageTitle = user.user_type === 'superuser' ? 'Superuser Hub' : (pageTitles[activeTab] || 'PulsePM');
 
@@ -681,7 +684,13 @@ function MainApp() {
 
             {/* Superuser View */}
             {user?.user_type === 'superuser' && activeTab !== 'personal_profile' && (
-              activeTab === 'organization_workforce' ? <OrganizationWorkforce /> : <SuperuserDashboard />
+              activeTab === 'organization_workforce' ? (
+                <OrganizationWorkforce />
+              ) : activeTab === 'audit_log' ? (
+                <AuditLog />
+              ) : (
+                <SuperuserDashboard />
+              )
             )}
 
             {/* Employee View */}

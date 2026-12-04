@@ -141,4 +141,110 @@ try {
   console.error('Migration notice (pm_workforce table):', e.message);
 }
 
+// Migration: Ensure immutable audit_logs table exists with canonical schema
+try {
+  const existingCols = db.pragma('table_info(audit_logs)');
+  const needsRebuild =
+    existingCols.length > 0 &&
+    (
+      !existingCols.some(c => c.name === 'action_category') ||
+      !existingCols.some(c => c.name === 'summary') ||
+      existingCols.some(c => c.name === 'action' && c.notnull === 1)
+    );
+
+  if (needsRebuild) {
+    const migrateAuditTx = db.transaction(() => {
+      db.exec('ALTER TABLE audit_logs RENAME TO audit_logs_legacy');
+      db.exec(`
+        CREATE TABLE audit_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          actor_id INTEGER,
+          actor_name TEXT NOT NULL,
+          actor_role TEXT NOT NULL,
+          action_type TEXT NOT NULL,
+          action_label TEXT NOT NULL,
+          action_category TEXT CHECK(action_category IN ('created', 'updated', 'deleted')) NOT NULL,
+          target_type TEXT NOT NULL,
+          target_id INTEGER,
+          target_name TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          details TEXT,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+
+      const legacyRows = db.prepare(`
+        SELECT * FROM audit_logs_legacy
+        WHERE COALESCE(action, '') != 'test.action'
+          AND COALESCE(user_agent, '') != 'TestAgent/1.0'
+      `).all();
+
+      const insertMigrated = db.prepare(`
+        INSERT INTO audit_logs (
+          actor_id, actor_name, actor_role, action_type, action_label,
+          action_category, target_type, target_id, target_name, summary, details, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      legacyRows.forEach(r => {
+        const rawAction = String(r.action || '').toLowerCase();
+        const category = rawAction.includes('delete') || rawAction.includes('remove')
+          ? 'deleted'
+          : rawAction.includes('update') || rawAction.includes('edit')
+            ? 'updated'
+            : 'created';
+        const label = category === 'deleted' ? 'Removed' : category === 'updated' ? 'Updated' : 'Created';
+        const target = r.entity_label || `${r.entity_type || 'Entity'} #${r.entity_id || ''}`;
+        const actorRole = String(r.actor_role || '').toLowerCase() === 'superuser'
+          ? 'Superuser'
+          : String(r.actor_role || '').toLowerCase() === 'pm'
+            ? 'PM'
+            : 'Contributor';
+
+        insertMigrated.run(
+          r.actor_id ?? null,
+          r.actor_name || 'System',
+          actorRole,
+          String(r.action || 'EVENT').toUpperCase().replace(/\./g, '_'),
+          label,
+          category,
+          r.entity_type || 'System',
+          r.entity_id ?? null,
+          target,
+          `${r.actor_name || 'System'} (${actorRole}) ${label.toLowerCase()} ${target}`,
+          r.changes_json || null,
+          r.created_at
+        );
+      });
+
+      db.exec('DROP TABLE audit_logs_legacy');
+    });
+    migrateAuditTx();
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_id INTEGER,
+      actor_name TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      action_type TEXT NOT NULL,
+      action_label TEXT NOT NULL,
+      action_category TEXT CHECK(action_category IN ('created', 'updated', 'deleted')) NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id INTEGER,
+      target_name TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      details TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_name);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_action_category ON audit_logs(action_category);
+  `);
+} catch (e) {
+  console.error('Migration notice (audit_logs table):', e.message);
+}
+
 export default db;

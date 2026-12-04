@@ -6,6 +6,7 @@ import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getAc
 import { generateSummary } from '../controllers/aiController.js';
 import { getProjectMessages, getProjectUnreadCount, sendProjectMessage, markProjectMessagesSeen } from '../controllers/chatController.js';
 import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce, getOrganizationWorkforce, createOrganizationEmployee, updateOrganizationEmployee } from '../controllers/superuserController.js';
+import { getAuditLogs } from '../controllers/auditLogController.js';
 import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '../controllers/copilotController.js';
 import { generateExecutiveReport } from '../controllers/reportController.js';
 import { getMyProfile, updateMyProfile, downloadMyResume } from '../controllers/profileController.js';
@@ -50,6 +51,7 @@ router.delete('/pms/:id', authenticateToken, requireSuperuser, deletePM);
 router.get('/organization-workforce', authenticateToken, requireSuperuser, getOrganizationWorkforce);
 router.post('/organization-workforce', authenticateToken, requireSuperuser, createOrganizationEmployee);
 router.put('/organization-workforce/:id', authenticateToken, requireSuperuser, updateOrganizationEmployee);
+router.get('/audit-logs', authenticateToken, requireSuperuser, getAuditLogs);
 
 // --- Project Operations ---
 router.post('/projects', authenticateToken, requirePM, createProject);

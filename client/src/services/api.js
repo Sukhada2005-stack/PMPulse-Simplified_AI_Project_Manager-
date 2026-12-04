@@ -114,6 +114,18 @@ export const api = {
       body: JSON.stringify(data)
     })
   },
+  auditLogs: {
+    getAll: (params = {}) => {
+      const qs = new URLSearchParams();
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          qs.append(k, String(v));
+        }
+      });
+      const query = qs.toString() ? `?${qs.toString()}` : '';
+      return request(`/audit-logs${query}`);
+    }
+  },
   projects: {
     getAll: () => request('/projects'),
     getAllTasks: () => request('/projects/all/tasks'),
