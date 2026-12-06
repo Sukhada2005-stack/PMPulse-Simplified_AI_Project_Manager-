@@ -81,6 +81,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data)
     }),
+    update: (id, data) => request(`/employees/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    }),
     getAnalytics: (id) => request(`/employees/${id}/analytics`),
     remove: (id) => request(`/employees/${id}`, { method: 'DELETE' }),
     getMyWarnings: () => request('/employees/my/warnings'),

@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
-import { recordAuditLog, formatActorRole } from '../utils/auditLogger.js';
+import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 
 export const createPM = (req, res) => {
     try {
@@ -49,7 +49,12 @@ export const createPM = (req, res) => {
             targetType: 'PM',
             targetId: newPM.id,
             targetName: newPM.full_name,
-            summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) created Project Manager ${newPM.full_name}`,
+            summary: buildAuditEventSummary({
+                actionType: 'PM_CREATED',
+                actor: req.user,
+                fallbackActorName: 'Superuser',
+                targetName: newPM.full_name,
+            }),
             details: {
                 pm_id: newPM.id,
                 email: newPM.email,
@@ -99,7 +104,12 @@ export const deletePM = (req, res) => {
             targetType: 'PM',
             targetId: pm.id,
             targetName: pm.full_name,
-            summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) removed Project Manager ${pm.full_name}`,
+            summary: buildAuditEventSummary({
+                actionType: 'PM_REMOVED',
+                actor: req.user,
+                fallbackActorName: 'Superuser',
+                targetName: pm.full_name,
+            }),
             details: {
                 pm_id: pm.id,
                 email: pm.email,
@@ -190,7 +200,13 @@ export const updatePM = (req, res) => {
                 targetType: 'PM',
                 targetId: updatedPM.id,
                 targetName: updatedPM.full_name,
-                summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) updated Project Manager ${updatedPM.full_name}`,
+                summary: buildAuditEventSummary({
+                    actionType: 'PM_UPDATED',
+                    actor: req.user,
+                    fallbackActorName: 'Superuser',
+                    targetName: updatedPM.full_name,
+                    changes,
+                }),
                 details: {
                     pm_id: updatedPM.id,
                     changes,
@@ -480,7 +496,12 @@ export const createOrganizationEmployee = (req, res) => {
                 targetType: 'PM',
                 targetId: member.id,
                 targetName: member.full_name,
-                summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) created Project Manager ${member.full_name}`,
+                summary: buildAuditEventSummary({
+                    actionType: 'PM_CREATED',
+                    actor: req.user,
+                    fallbackActorName: 'Superuser',
+                    targetName: member.full_name,
+                }),
                 details: {
                     pm_id: member.id,
                     email: member.email,
@@ -488,6 +509,31 @@ export const createOrganizationEmployee = (req, res) => {
                     job_type: member.employment_type,
                     source: 'Organization Workforce',
                 },
+            });
+        } else {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'WORKFORCE_CREATED',
+                actionLabel: 'Created',
+                actionCategory: 'created',
+                targetType: member.user_type === 'superuser' ? 'Superuser' : 'Contributor',
+                targetId: member.id,
+                targetName: member.full_name,
+                summary: buildAuditEventSummary({
+                    actionType: 'WORKFORCE_CREATED',
+                    actor: req.user,
+                    fallbackActorName: 'Superuser',
+                    memberName: member.full_name,
+                }),
+                details: {
+                    user_id: member.id,
+                    email: member.email,
+                    designation: member.role_title || 'NULL',
+                    job_type: member.employment_type,
+                    manager_name: member.manager_name || null,
+                    source: 'Organization Workforce',
+                },
+                managerId: member.manager_id ?? null,
             });
         }
 
@@ -644,45 +690,60 @@ export const updateOrganizationEmployee = (req, res) => {
             WHERE u.id = ?
         `).get(id);
 
-        if (existing.user_type === 'pm' || member.user_type === 'pm') {
-            const changes = [];
-            if (member.full_name !== existing.full_name) {
-                changes.push({ field: 'Name', oldValue: existing.full_name, newValue: member.full_name });
-            }
-            if ((member.role_title || '') !== (existing.role_title || '')) {
-                changes.push({ field: 'Designation', oldValue: existing.role_title || 'NULL', newValue: member.role_title || 'NULL' });
-            }
-            if ((member.employment_type || '') !== (existing.employment_type || '')) {
-                changes.push({ field: 'Job Type', oldValue: existing.employment_type || '—', newValue: member.employment_type || '—' });
-            }
-            if (member.status !== existing.status) {
-                changes.push({ field: 'Status', oldValue: existing.status, newValue: member.status });
-            }
-            if (member.salary !== existing.salary) {
-                changes.push({ field: 'Salary', oldValue: existing.salary ?? 'Not set', newValue: member.salary ?? 'Not set' });
-            }
-            if ((member.hometown || '') !== (existing.hometown || '')) {
-                changes.push({ field: 'Home Town', oldValue: existing.hometown || 'Not set', newValue: member.hometown || 'Not set' });
-            }
-            if ((member.dob || '') !== (existing.dob || '')) {
-                changes.push({ field: 'DOB', oldValue: existing.dob || 'Not set', newValue: member.dob || 'Not set' });
-            }
-            if ((member.gmail_id || '') !== (existing.gmail_id || '')) {
-                changes.push({ field: 'gmailId', oldValue: existing.gmail_id || existing.email, newValue: member.gmail_id || member.email });
-            }
-            if (changes.length > 0) {
-                recordAuditLog({
+        const changes = [];
+        if (member.full_name !== existing.full_name) {
+            changes.push({ field: 'Name', oldValue: existing.full_name, newValue: member.full_name });
+        }
+        if ((member.role_title || '') !== (existing.role_title || '')) {
+            changes.push({ field: 'Designation', oldValue: existing.role_title || 'NULL', newValue: member.role_title || 'NULL' });
+        }
+        if ((member.employment_type || '') !== (existing.employment_type || '')) {
+            changes.push({ field: 'Job Type', oldValue: existing.employment_type || '—', newValue: member.employment_type || '—' });
+        }
+        if (member.status !== existing.status) {
+            changes.push({ field: 'Status', oldValue: existing.status, newValue: member.status });
+        }
+        if (member.salary !== existing.salary) {
+            changes.push({ field: 'Salary', oldValue: existing.salary ?? 'Not set', newValue: member.salary ?? 'Not set' });
+        }
+        if ((member.hometown || '') !== (existing.hometown || '')) {
+            changes.push({ field: 'Home Town', oldValue: existing.hometown || 'Not set', newValue: member.hometown || 'Not set' });
+        }
+        if ((member.dob || '') !== (existing.dob || '')) {
+            changes.push({ field: 'DOB', oldValue: existing.dob || 'Not set', newValue: member.dob || 'Not set' });
+        }
+        if ((member.gmail_id || '') !== (existing.gmail_id || '')) {
+            changes.push({ field: 'gmailId', oldValue: existing.gmail_id || existing.email, newValue: member.gmail_id || member.email });
+        }
+        if (member.user_type !== existing.user_type) {
+            changes.push({ field: 'User Role', oldValue: existing.user_type, newValue: member.user_type });
+        }
+        if ((member.manager_id ?? null) !== (existing.manager_id ?? null)) {
+            changes.push({ field: 'Reporting Manager', oldValue: existing.manager_id ?? 'Not set', newValue: member.manager_id ?? 'Not set' });
+        }
+
+        if (changes.length > 0) {
+            const isPMTarget = existing.user_type === 'pm' || member.user_type === 'pm';
+            const actionType = isPMTarget ? 'PM_UPDATED' : 'WORKFORCE_UPDATED';
+            recordAuditLog({
+                actor: req.user,
+                actionType,
+                actionLabel: 'Updated',
+                actionCategory: 'updated',
+                targetType: isPMTarget ? 'PM' : (member.user_type === 'superuser' ? 'Superuser' : 'Contributor'),
+                targetId: member.id,
+                targetName: member.full_name,
+                summary: buildAuditEventSummary({
+                    actionType,
                     actor: req.user,
-                    actionType: 'PM_UPDATED',
-                    actionLabel: 'Updated',
-                    actionCategory: 'updated',
-                    targetType: 'PM',
-                    targetId: member.id,
+                    fallbackActorName: 'Superuser',
                     targetName: member.full_name,
-                    summary: `${req.user?.full_name || 'Superuser'} (${formatActorRole(req.user?.user_type)}) updated Project Manager ${member.full_name}`,
-                    details: { pm_id: member.id, changes },
-                });
-            }
+                    memberName: member.full_name,
+                    changes,
+                }),
+                details: { ...(isPMTarget ? { pm_id: member.id } : { user_id: member.id }), changes },
+                managerId: member.manager_id ?? null,
+            });
         }
 
         res.json({ message: 'Workforce record updated successfully', member });

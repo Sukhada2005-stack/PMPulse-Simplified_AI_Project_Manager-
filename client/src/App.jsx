@@ -38,6 +38,7 @@ const VALID_PM_TABS = new Set([
   'workforce',
   'employee_360',
   'ai_summary',
+  'audit_log',
   'personal_profile',
 ]);
 
@@ -678,6 +679,10 @@ function MainApp() {
                       onDimensionChange={setSelectedAiDimension}
                     />
                   </div>
+                )}
+
+                {activeTab === 'audit_log' && (
+                  <AuditLog />
                 )}
               </>
             )}

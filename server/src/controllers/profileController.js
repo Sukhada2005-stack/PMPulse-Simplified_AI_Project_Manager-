@@ -1,4 +1,5 @@
 import db from '../db/database.js';
+import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 
 export const getMyProfile = (req, res) => {
     try {
@@ -167,6 +168,27 @@ export const updateMyProfile = (req, res) => {
         }
 
         const updated = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(userId);
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'PROFILE_UPDATED',
+            actionLabel: 'Updated',
+            actionCategory: 'updated',
+            targetType: 'Profile',
+            targetId: userId,
+            targetName: updated.full_name || req.user.full_name,
+            summary: buildAuditEventSummary({
+                actionType: 'PROFILE_UPDATED',
+                actor: req.user,
+                fallbackActorName: 'User',
+                targetName: updated.full_name || req.user.full_name,
+            }),
+            details: {
+                user_id: userId,
+                role_title: updated.role_title || null,
+            },
+            managerId: req.user.user_type === 'pm' ? userId : (db.prepare('SELECT manager_id FROM users WHERE id = ?').get(userId)?.manager_id ?? null),
+        });
+
         let parsedSkills = [];
         try {
             parsedSkills = JSON.parse(updated.skills || '[]');

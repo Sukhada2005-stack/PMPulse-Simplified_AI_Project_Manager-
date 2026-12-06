@@ -237,12 +237,19 @@ try {
       target_name TEXT NOT NULL,
       summary TEXT NOT NULL,
       details TEXT,
+      manager_id INTEGER,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_actor ON audit_logs(actor_name);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_action_category ON audit_logs(action_category);
   `);
+
+  const auditCols = db.pragma('table_info(audit_logs)').map(c => c.name);
+  if (!auditCols.includes('manager_id')) {
+    db.exec('ALTER TABLE audit_logs ADD COLUMN manager_id INTEGER');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_manager_id ON audit_logs(manager_id)');
 } catch (e) {
   console.error('Migration notice (audit_logs table):', e.message);
 }

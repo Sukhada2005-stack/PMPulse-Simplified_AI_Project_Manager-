@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { getAuthToken, getTabItem, setTabItem } from '../utils/tabSession';
+import { getPrioritySurfaceClasses } from '../utils/taskPriorityHighlight';
 import confetti from 'canvas-confetti';
 import {
   CheckCircle2,
@@ -1820,7 +1821,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
                     </tr>
                   ) : (
                     filteredListTasks.map((task) => (
-                      <tr key={task.id || task.key} className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors group ${editingTaskId === task.id ? 'editing-active' : ''}`}>
+                      <tr key={task.id || task.key} className={`transition-colors group ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'row')} ${editingTaskId === task.id ? 'editing-active' : ''}`}>
                         
                         {/* Type: Dynamic Dropdown */}
                         <td className="px-2 py-2">
@@ -2030,7 +2031,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
                     </tr>
                   ) : (
                     filteredSprintBacklogTasks.map((task, index) => (
-                      <tr key={task.id || task.key || `backlog-${index}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                      <tr key={task.id || task.key || `backlog-${index}`} className={`transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'row')}`}>
                         <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{task.type || 'Task'}</td>
                         <td className="px-4 py-3 text-blue-600 dark:text-blue-400">{task.key}</td>
                         <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{task.description || task.task}</td>
@@ -2283,7 +2284,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
                         <tr 
                           key={task.id || i} 
                           onClick={() => { if (isMultiSelectMode) { setSelectedTasks(prev => prev.some(t => t === task) ? prev.filter(t => t !== task) : [...prev, task]); } else { setActionModalTasks([task]); } }}
-                          className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer ${selectedTasks.some(t => t === task) ? 'bg-yellow-500/10' : ''}`}
+                          className={`transition-colors cursor-pointer ${getPrioritySurfaceClasses(displayPriority, displayDueDate, displayStatus, 'row', selectedTasks.some(t => t === task))}`}
                         >
                           <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-200">
                             {task['Issue / Task / Enhancement'] || task.title || task.task || 'Untitled Task'}
@@ -2459,7 +2460,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
                       key={task.id}
                       draggable
                       onDragStart={(e) => handleDragStart(e, task.id, column)}
-                      className={`relative bg-white dark:bg-slate-900 p-3 rounded-lg shadow-sm border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 transition-colors ${editingTaskId === task.id ? 'editing-active' : ''}`}
+                      className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
                     >
                       {/* Three-dots Action Menu */}
                       <div className="absolute top-2 right-2 action-menu-container z-20">
@@ -2632,7 +2633,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace }) 
                           key={task.id}
                           draggable
                           onDragStart={(e) => handleDragStart(e, task.id, dropId)}
-                          className={`relative bg-white dark:bg-slate-900 p-3 rounded-lg shadow-sm border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 transition-colors ${editingTaskId === task.id ? 'editing-active' : ''}`}
+                          className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
                         >
                           {/* Three-dots Action Menu */}
                           <div className="absolute top-2 right-2 action-menu-container z-20">

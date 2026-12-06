@@ -1,6 +1,6 @@
 import express from 'express';
 import { login, getMe, listAllUsers, checkRole, changePassword, setPermanentPassword } from '../controllers/authController.js';
-import { createEmployee, getEmployees, getOrganizationContributorPool, assignContributorToPM, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
+import { createEmployee, getEmployees, getOrganizationContributorPool, assignContributorToPM, updateEmployee, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
 import { createProject, getProjects, getProjectById, createTask, getMyTasks, addProjectMember, updateProject, deleteProject, removeProjectMember, getProjectTasks, getAllProjectsTasks, createWorkspaceTask, updateWorkspaceTask, syncWorkspaceTasks, importProjectTasks, deleteProjectTasks, deleteWorkspaceTask, getProjectDocs, createProjectDoc, deleteProjectDoc } from '../controllers/projectController.js';
 import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getActiveBlockers, parseVoiceStandup } from '../controllers/dailyLogController.js';
 import { generateSummary } from '../controllers/aiController.js';
@@ -35,6 +35,7 @@ router.post('/employees', authenticateToken, requirePM, createEmployee);
 router.get('/employees', authenticateToken, getEmployees);
 router.get('/employees/pool', authenticateToken, requirePM, getOrganizationContributorPool);
 router.post('/employees/assign', authenticateToken, requirePM, assignContributorToPM);
+router.put('/employees/:id', authenticateToken, requirePM, updateEmployee);
 router.get('/employees/my/warnings', authenticateToken, getMyWarnings);
 router.post('/employees/:id/warnings', authenticateToken, requirePM, sendWarning);
 router.get('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);
@@ -51,7 +52,7 @@ router.delete('/pms/:id', authenticateToken, requireSuperuser, deletePM);
 router.get('/organization-workforce', authenticateToken, requireSuperuser, getOrganizationWorkforce);
 router.post('/organization-workforce', authenticateToken, requireSuperuser, createOrganizationEmployee);
 router.put('/organization-workforce/:id', authenticateToken, requireSuperuser, updateOrganizationEmployee);
-router.get('/audit-logs', authenticateToken, requireSuperuser, getAuditLogs);
+router.get('/audit-logs', authenticateToken, requirePM, getAuditLogs);
 
 // --- Project Operations ---
 router.post('/projects', authenticateToken, requirePM, createProject);

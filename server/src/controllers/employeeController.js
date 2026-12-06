@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
+import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 
 const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/;
 
@@ -74,6 +75,28 @@ export const assignContributorToPM = (req, res) => {
         if (targetUser.manager_id == null) {
             db.prepare('UPDATE users SET manager_id = ? WHERE id = ?').run(managerId, userId);
         }
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'CONTRIBUTOR_ASSIGNED',
+            actionLabel: 'Added',
+            actionCategory: 'created',
+            targetType: 'Contributor',
+            targetId: userId,
+            targetName: targetUser.full_name,
+            summary: buildAuditEventSummary({
+                actionType: 'CONTRIBUTOR_ASSIGNED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                memberName: targetUser.full_name,
+            }),
+            details: {
+                contributor_id: userId,
+                contributor_name: targetUser.full_name,
+                source: 'Organization Workforce',
+            },
+            managerId,
+        });
 
         res.json({
             message: `${targetUser.full_name} added to your Workforce Directory`,
@@ -174,6 +197,31 @@ export const createEmployee = (req, res) => {
             SELECT id, email, gmail_id, full_name, dob, role_title, employment_type, salary, user_type, status, avatar_url, created_at 
             FROM users WHERE id = ?
         `).get(newEmployeeId);
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'CONTRIBUTOR_ONBOARDED',
+            actionLabel: 'Created',
+            actionCategory: 'created',
+            targetType: 'Contributor',
+            targetId: newUser.id,
+            targetName: newUser.full_name,
+            summary: buildAuditEventSummary({
+                actionType: 'CONTRIBUTOR_ONBOARDED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                memberName: newUser.full_name,
+            }),
+            details: {
+                contributor_id: newUser.id,
+                email: newUser.email,
+                gmail_id: newUser.gmail_id,
+                role: newUser.role_title,
+                employment_type: newUser.employment_type,
+                status: newUser.status,
+            },
+            managerId: req.user.id,
+        });
 
         res.status(201).json({ message: 'Employee profile created successfully', employee: newUser });
     } catch (err) {
@@ -606,6 +654,130 @@ export const getEmployeeAnalytics = async (req, res) => {
     }
 };
 
+// Update contributor profile in PM's Workforce Directory (PM only)
+export const updateEmployee = (req, res) => {
+    try {
+        const employeeId = parseInt(req.params.id, 10);
+        const managerId = req.user.id;
+        const { full_name, role_title, email, gmail_id, status } = req.body;
+
+        const existing = db.prepare(`
+            SELECT u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown, u.role_title, u.employment_type, u.salary, u.user_type, u.status, u.avatar_url, u.manager_id, u.created_at
+            FROM users u
+            WHERE u.id = ?
+              AND u.user_type = 'employee'
+              AND (
+                  u.manager_id = ?
+                  OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+              )
+        `).get(employeeId, managerId, managerId);
+
+        if (!existing) {
+            return res.status(404).json({ error: 'Contributor not found in your Workforce Directory' });
+        }
+
+        const cleanName = full_name !== undefined ? String(full_name).trim() : existing.full_name;
+        const cleanRoleTitle = role_title !== undefined ? String(role_title).trim() : existing.role_title;
+        const cleanEmail = email !== undefined ? String(email).trim().toLowerCase() : existing.email;
+        const cleanGmail = gmail_id !== undefined ? String(gmail_id || '').trim() : (existing.gmail_id || '');
+        const normStatus = status !== undefined
+            ? (String(status).trim().toLowerCase() === 'inactive' ? 'inactive' : 'active')
+            : existing.status;
+
+        if (!cleanName || !cleanRoleTitle || !cleanEmail) {
+            return res.status(400).json({ error: 'Name, Role, and Work Email are required' });
+        }
+
+        const dupEmail = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ? AND id != ?').get(cleanEmail, employeeId);
+        if (dupEmail) {
+            return res.status(409).json({ error: 'Another user with this Work Email already exists' });
+        }
+
+        if (cleanGmail) {
+            if (!GMAIL_ALPHANUM_REGEX.test(cleanGmail)) {
+                return res.status(400).json({ error: 'Personal GmailId must be alphanumeric (e.g. maya.chen99@gmail.com)' });
+            }
+            const dupGmail = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(COALESCE(gmail_id, \'\'))) = ? AND id != ?').get(cleanGmail.toLowerCase(), employeeId);
+            if (dupGmail) {
+                return res.status(409).json({ error: 'Another user already uses this Personal GmailId' });
+            }
+        }
+
+        db.prepare(`
+            UPDATE users
+            SET full_name = ?, role_title = ?, email = ?, gmail_id = ?, status = ?
+            WHERE id = ?
+        `).run(cleanName, cleanRoleTitle, cleanEmail, cleanGmail || null, normStatus, employeeId);
+
+        db.prepare(`
+            UPDATE user_profiles
+            SET full_name = ?, role_title = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ?
+        `).run(cleanName, cleanRoleTitle, employeeId);
+
+        const updatedEmployee = db.prepare(`
+            SELECT
+                u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown, u.role_title, u.employment_type, u.salary, u.user_type, u.status, u.avatar_url, u.created_at,
+                (SELECT COUNT(*) FROM project_members pm JOIN projects p ON pm.project_id = p.id WHERE pm.user_id = u.id AND p.manager_id = ?) as project_count,
+                (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND t.manager_id = ? AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 1) as green_logs_count,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 0) as blocker_count
+            FROM users u
+            WHERE u.id = ?
+        `).get(managerId, managerId, managerId, managerId, employeeId);
+
+        const totalLogs = (updatedEmployee.green_logs_count || 0) + (updatedEmployee.blocker_count || 0);
+        const consistencyScore = totalLogs > 0 ? Math.round((updatedEmployee.green_logs_count / totalLogs) * 100) : 100;
+        const enriched = { ...updatedEmployee, consistency_score: consistencyScore };
+
+        const changes = [];
+        if (updatedEmployee.full_name !== existing.full_name) {
+            changes.push({ field: 'Name', oldValue: existing.full_name, newValue: updatedEmployee.full_name });
+        }
+        if ((updatedEmployee.role_title || '') !== (existing.role_title || '')) {
+            changes.push({ field: 'Designation', oldValue: existing.role_title || 'Not set', newValue: updatedEmployee.role_title || 'Not set' });
+        }
+        if (updatedEmployee.email !== existing.email) {
+            changes.push({ field: 'Email', oldValue: existing.email, newValue: updatedEmployee.email });
+        }
+        if ((updatedEmployee.gmail_id || '') !== (existing.gmail_id || '')) {
+            changes.push({ field: 'Personal GmailId', oldValue: existing.gmail_id || 'Not set', newValue: updatedEmployee.gmail_id || 'Not set' });
+        }
+        if (updatedEmployee.status !== existing.status) {
+            changes.push({ field: 'Status', oldValue: existing.status, newValue: updatedEmployee.status });
+        }
+
+        if (changes.length > 0) {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'CONTRIBUTOR_UPDATED',
+                actionLabel: 'Updated',
+                actionCategory: 'updated',
+                targetType: 'Contributor',
+                targetId: updatedEmployee.id,
+                targetName: updatedEmployee.full_name,
+                summary: buildAuditEventSummary({
+                    actionType: 'CONTRIBUTOR_UPDATED',
+                    actor: req.user,
+                    fallbackActorName: 'PM',
+                    memberName: updatedEmployee.full_name,
+                    changes,
+                }),
+                details: {
+                    contributor_id: updatedEmployee.id,
+                    changes,
+                },
+                managerId,
+            });
+        }
+
+        res.json({ message: 'Contributor updated successfully', employee: enriched });
+    } catch (err) {
+        console.error('Update employee error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
 // Remove employee from PM's Workforce Directory (and from system only if not linked elsewhere)
 export const deleteEmployee = (req, res) => {
     try {
@@ -653,6 +825,27 @@ export const deleteEmployee = (req, res) => {
 
         removeEmployee();
 
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'CONTRIBUTOR_REMOVED',
+            actionLabel: 'Removed',
+            actionCategory: 'deleted',
+            targetType: 'Contributor',
+            targetId: employee.id,
+            targetName: employee.full_name,
+            summary: buildAuditEventSummary({
+                actionType: 'CONTRIBUTOR_REMOVED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                memberName: employee.full_name,
+            }),
+            details: {
+                contributor_id: employee.id,
+                contributor_name: employee.full_name,
+            },
+            managerId,
+        });
+
         res.json({ message: `Employee "${employee.full_name}" has been removed successfully.` });
     } catch (err) {
         console.error('Delete employee error:', err);
@@ -675,6 +868,32 @@ export const sendWarning = (req, res) => {
             VALUES (?, ?, ?)
         `);
         stmt.run(employeeId, project_id, message);
+
+        const targetEmp = db.prepare('SELECT full_name FROM users WHERE id = ?').get(employeeId);
+        const targetProj = db.prepare('SELECT title, manager_id FROM projects WHERE id = ?').get(project_id);
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'WARNING_SENT',
+            actionLabel: 'Warned',
+            actionCategory: 'created',
+            targetType: 'Contributor',
+            targetId: employeeId,
+            targetName: targetEmp?.full_name || `Contributor #${employeeId}`,
+            summary: buildAuditEventSummary({
+                actionType: 'WARNING_SENT',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                memberName: targetEmp?.full_name || `Contributor #${employeeId}`,
+                projectTitle: targetProj?.title || `Project #${project_id}`,
+            }),
+            details: {
+                contributor_id: employeeId,
+                project_id,
+                project_title: targetProj?.title || null,
+                message,
+            },
+            managerId: targetProj?.manager_id || req.user.id,
+        });
 
         res.status(201).json({ message: 'Warning sent successfully' });
     } catch (err) {

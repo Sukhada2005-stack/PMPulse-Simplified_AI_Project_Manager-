@@ -31,6 +31,7 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
     { id: 'workforce',        label: 'Workforce Directory',     icon: Users },
     { id: 'employee_360',     label: 'Employee 360° Analytics', icon: BarChart3 },
     { id: 'ai_summary',       label: 'AI Summary Hub',          icon: Sparkles, highlight: true },
+    { id: 'audit_log',        label: 'Audit Logs',              icon: ScrollText },
   ];
   const empNavItems = [
     { id: 'employee_dash',       label: 'My Tasks & Daily Log', icon: Briefcase },

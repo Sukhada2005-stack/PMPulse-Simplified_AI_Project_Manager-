@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import {
   Users,
@@ -26,73 +27,210 @@ import {
   MoreVertical
 } from 'lucide-react';
 
-const EditContributorModal = ({ data, onClose }) => {
-  return (
+const EditContributorModal = ({ data, onClose, onSaved }) => {
+  const [fullName, setFullName] = useState(data?.full_name || '');
+  const [roleTitle, setRoleTitle] = useState(data?.role_title || '');
+  const [email, setEmail] = useState(data?.email || '');
+  const [gmailId, setGmailId] = useState(data?.gmail_id || '');
+  const [status, setStatus] = useState(
+    (data?.status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active'
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    setFullName(data?.full_name || '');
+    setRoleTitle(data?.role_title || '');
+    setEmail(data?.email || '');
+    setGmailId(data?.gmail_id || '');
+    setStatus((data?.status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active');
+    setError('');
+  }, [data]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+
+    const cleanName = fullName.trim();
+    const cleanRole = roleTitle.trim();
+    const cleanEmail = email.trim();
+    const cleanGmail = gmailId.trim();
+
+    if (!cleanName || !cleanRole || !cleanEmail) {
+      setError('Name, Role, and Work Email are required.');
+      return;
+    }
+
+    if (cleanGmail && !/^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/.test(cleanGmail)) {
+      setError('Personal GmailId must be alphanumeric (e.g., maya.chen99@gmail.com).');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const res = await api.employees.update(data.id, {
+        full_name: cleanName,
+        role_title: cleanRole,
+        email: cleanEmail,
+        gmail_id: cleanGmail,
+        status,
+      });
+      onSaved(res.employee);
+    } catch (err) {
+      setError(err.message || 'Failed to save contributor details.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm"
-      onClick={e => e.target === e.currentTarget && onClose()}
+      className="fixed inset-0 w-screen h-screen z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+      onClick={e => e.target === e.currentTarget && !saving && onClose()}
     >
-      <div className="bg-white dark:bg-slate-900 rounded-lg shadow-2xl border border-slate-200 dark:border-slate-800 w-full max-w-md p-6 relative">
-        <div className="flex items-center justify-between pb-3 border-b border-gray-100 dark:border-slate-800 mb-4">
-          <h3 className="font-bold text-lg text-slate-900 dark:text-white">
+      <div
+        className="w-full max-w-md jira-card p-6 border shadow-2xl space-y-4 animate-fade-up max-h-[92vh] overflow-y-auto"
+        style={{ background: 'var(--color-surface-solid)' }}
+      >
+        <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="font-bold text-base" style={{ color: 'var(--color-text-1)' }}>
             Edit Contributor Details
           </h3>
           <button
             type="button"
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 p-1 rounded transition-colors"
+            disabled={saving}
+            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1 rounded transition-colors cursor-pointer disabled:opacity-50"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <form className="space-y-4">
+        {error && (
+          <div className="p-2.5 rounded-lg text-xs font-medium bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
           <div>
-            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider text-slate-600 dark:text-slate-400">Name</label>
+            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider" style={{ color: 'var(--color-text-2)' }}>
+              Name *
+            </label>
             <input
               type="text"
-              defaultValue={data?.full_name}
+              required
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
               className="jira-input w-full"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider text-slate-600 dark:text-slate-400">Role</label>
+            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider" style={{ color: 'var(--color-text-2)' }}>
+              Role *
+            </label>
             <input
               type="text"
-              defaultValue={data?.role_title}
+              required
+              value={roleTitle}
+              onChange={(e) => setRoleTitle(e.target.value)}
               placeholder="e.g., Frontend Developer, Backend Developer"
               className="jira-input w-full"
             />
           </div>
 
           <div>
-            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider text-slate-600 dark:text-slate-400">Email</label>
+            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider" style={{ color: 'var(--color-text-2)' }}>
+              Email *
+            </label>
             <input
               type="email"
-              defaultValue={data?.email}
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
               className="jira-input w-full"
             />
           </div>
 
-          <div className="flex justify-end gap-3 mt-6">
+          <div>
+            <label className="block text-[11px] font-bold mb-1 uppercase tracking-wider" style={{ color: 'var(--color-text-2)' }}>
+              Personal GmailId
+            </label>
+            <input
+              type="text"
+              value={gmailId}
+              onChange={(e) => setGmailId(e.target.value)}
+              placeholder="e.g., maya.chen99@gmail.com"
+              className="jira-input w-full"
+            />
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-bold mb-1.5 uppercase tracking-wider" style={{ color: 'var(--color-text-2)' }}>
+              Status *
+            </label>
+            <div
+              className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60 flex items-center justify-between gap-3"
+              style={{ background: 'var(--table-th-bg)' }}
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold" style={{ color: 'var(--color-text-1)' }}>
+                  Contributor Status:
+                </span>
+                <span
+                  className={`lozenge ${
+                    status === 'active'
+                      ? 'lozenge-success'
+                      : 'bg-slate-200 dark:bg-slate-700/60 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-600'
+                  }`}
+                >
+                  {status === 'active' ? 'Active' : 'Inactive'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={status === 'active'}
+                aria-label="Toggle contributor status"
+                onClick={() => setStatus((prev) => (prev === 'active' ? 'inactive' : 'active'))}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-[var(--accent-gold)] ${
+                  status === 'active' ? 'bg-emerald-500' : 'bg-slate-400 dark:bg-slate-600'
+                }`}
+                title={`Click to set status to ${status === 'active' ? 'Inactive' : 'Active'}`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out ${
+                    status === 'active' ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-sm font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+              disabled={saving}
+              className="btn-secondary cursor-pointer disabled:opacity-50"
             >
               Cancel
             </button>
             <button
-              type="button"
-              className="bg-yellow-500 hover:bg-yellow-600 text-slate-900 px-4 py-2 rounded-md text-sm font-bold transition-colors"
+              type="submit"
+              disabled={saving}
+              className="btn-primary flex items-center gap-2 cursor-pointer disabled:opacity-60"
             >
-              Save Changes
+              {saving && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+              <span>{saving ? 'Saving...' : 'Save Changes'}</span>
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
 
@@ -920,8 +1058,14 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
 
                     {/* Status */}
                     <td className="py-3 px-4 whitespace-nowrap">
-                      <span className="lozenge lozenge-success">
-                        Active
+                      <span
+                        className={`lozenge ${
+                          emp.status === 'inactive'
+                            ? 'bg-slate-200 dark:bg-slate-700/60 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-600'
+                            : 'lozenge-success'
+                        }`}
+                      >
+                        {emp.status === 'inactive' ? 'Inactive' : 'Active'}
                       </span>
                     </td>
 
@@ -1094,8 +1238,14 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                     </div>
                   </div>
 
-                  <span className="lozenge lozenge-success">
-                    Active
+                  <span
+                    className={`lozenge ${
+                      emp.status === 'inactive'
+                        ? 'bg-slate-200 dark:bg-slate-700/60 text-slate-700 dark:text-slate-300 border border-slate-300 dark:border-slate-600'
+                        : 'lozenge-success'
+                    }`}
+                  >
+                    {emp.status === 'inactive' ? 'Inactive' : 'Active'}
                   </span>
                 </div>
 
@@ -1154,10 +1304,10 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
       )}
 
       {/* Remove Employee Confirmation Modal */}
-      {removeTarget && (
+      {removeTarget && createPortal(
         <div
-          className="fixed inset-0 flex items-center justify-center p-4"
-          style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)', zIndex: 200 }}
+          className="fixed inset-0 w-screen h-screen flex items-center justify-center p-4 z-[9999]"
+          style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)' }}
           onClick={e => e.target === e.currentTarget && setRemoveTarget(null)}
         >
           <div
@@ -1220,7 +1370,8 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Organization Workforce Contributor & Intern Selection Modal */}
@@ -1326,10 +1477,10 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
           </div>
         );
 
-        return (
+        return createPortal(
           <div
-            className="fixed inset-0 flex items-center justify-center p-4"
-            style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)', zIndex: 200 }}
+            className="fixed inset-0 w-screen h-screen flex items-center justify-center p-4 z-[9999]"
+            style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)' }}
             onClick={e => e.target === e.currentTarget && setShowOrgPoolModal(false)}
           >
             <div
@@ -1422,15 +1573,16 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                 </div>
               </div>
             </div>
-          </div>
+          </div>,
+          document.body
         );
       })()}
 
       {/* Onboard Employee Modal */}
-      {showAddModal && (
+      {showAddModal && createPortal(
         <div
-          className="fixed inset-0 flex items-center justify-center p-4"
-          style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)', zIndex: 200 }}
+          className="fixed inset-0 w-screen h-screen flex items-center justify-center p-4 z-[9999]"
+          style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)' }}
           onClick={e => e.target === e.currentTarget && setShowAddModal(false)}
         >
           <div
@@ -1595,11 +1747,26 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
       {/* Edit Contributor Modal Shell */}
-      {isEditModalOpen && (
-        <EditContributorModal data={editingContributor} onClose={() => setIsEditModalOpen(false)} />
+      {isEditModalOpen && editingContributor && (
+        <EditContributorModal
+          data={editingContributor}
+          onClose={() => {
+            setIsEditModalOpen(false);
+            setEditingContributor(null);
+          }}
+          onSaved={(updatedEmp) => {
+            if (updatedEmp) {
+              setEmployees(prev => prev.map(e => (e.id === updatedEmp.id ? { ...e, ...updatedEmp } : e)));
+            }
+            setIsEditModalOpen(false);
+            setEditingContributor(null);
+            fetchDirectory();
+          }}
+        />
       )}
     </div>
   );

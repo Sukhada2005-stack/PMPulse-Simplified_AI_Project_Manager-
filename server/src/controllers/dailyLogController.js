@@ -1,5 +1,6 @@
 import db from '../db/database.js';
 import { callGeminiAPI } from './copilotController.js';
+import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 
 // Submit daily text update or 'no work' blocker reason (Employee only)
 export const submitDailyLog = (req, res) => {
@@ -65,12 +66,41 @@ export const submitDailyLog = (req, res) => {
         );
 
         const savedLog = db.prepare(`
-            SELECT dl.*, u.full_name, u.role_title, t.title as task_title
+            SELECT dl.*, u.full_name, u.role_title, t.title as task_title, p.title as project_title
             FROM daily_logs dl
             JOIN users u ON dl.user_id = u.id
             JOIN tasks t ON dl.task_id = t.id
+            LEFT JOIN projects p ON t.project_id = p.id
             WHERE dl.task_id = ? AND dl.user_id = ? AND dl.log_date = ?
         `).get(taskId, userId, effectiveDate);
+
+        const logActionType = isWorked ? 'DAILY_LOG_SUBMITTED' : 'BLOCKER_REPORTED';
+        recordAuditLog({
+            actor: req.user,
+            actionType: logActionType,
+            actionLabel: isWorked ? 'Logged Work' : 'Reported Blocker',
+            actionCategory: isWorked ? 'created' : 'updated',
+            targetType: 'Daily Log',
+            targetId: taskId,
+            targetName: `${savedLog?.task_title || task.title} • ${savedLog?.project_title || 'Project'}`,
+            summary: buildAuditEventSummary({
+                actionType: logActionType,
+                actor: req.user,
+                fallbackActorName: 'Contributor',
+                taskTitle: savedLog?.task_title || task.title,
+                projectTitle: savedLog?.project_title || `Project #${task.project_id}`,
+            }),
+            details: {
+                task_id: taskId,
+                task_title: savedLog?.task_title || task.title,
+                project_id: task.project_id,
+                project_title: savedLog?.project_title || null,
+                log_date: effectiveDate,
+                has_worked: isWorked ? 1 : 0,
+                summary_note: isWorked ? work_text.trim() : no_work_reason.trim(),
+            },
+            managerId: task.manager_id || null,
+        });
 
         res.json({
             message: isWorked ? 'Daily progress recorded successfully! 🚀' : 'Blocker reason logged for PM review. ⚠️',

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import {
   ScrollText,
   Search,
@@ -72,6 +73,102 @@ const escapeCsvField = (value) => {
   return str;
 };
 
+const AUDIT_FIELD_LABELS = {
+  status: 'status',
+  'full name': 'full name',
+  name: 'full name',
+  email: 'work email',
+  'role title': 'designation',
+  designation: 'designation',
+  'job type': 'job type',
+  salary: 'salary',
+  'home town': 'hometown',
+  hometown: 'hometown',
+  dob: 'date of birth',
+  gmailid: 'Gmail ID',
+};
+
+const EMPTY_VALUE_TOKENS = new Set(['', 'null', 'not set', '—', '-']);
+
+const formatAuditFieldLabel = (field) => {
+  const raw = String(field || '').trim();
+  if (!raw) return 'field';
+  return AUDIT_FIELD_LABELS[raw.toLowerCase()] || raw.toLowerCase();
+};
+
+const formatAuditFieldValue = (field, value) => {
+  if (value === null || value === undefined) return '"not set"';
+  const raw = String(value).trim();
+  const lower = raw.toLowerCase();
+  if (EMPTY_VALUE_TOKENS.has(lower)) return '"not set"';
+  if (String(field || '').trim().toLowerCase() === 'status') {
+    if (lower === 'active') return '"Active"';
+    if (lower === 'inactive') return '"Inactive"';
+  }
+  return `"${raw}"`;
+};
+
+const formatPossessive = (name) => {
+  const trimmed = String(name || 'Project Manager').trim();
+  return /[sS]$/.test(trimmed) ? `${trimmed}'` : `${trimmed}'s`;
+};
+
+const joinEnglishClauses = (clauses) => {
+  if (clauses.length === 0) return '';
+  if (clauses.length === 1) return clauses[0];
+  if (clauses.length === 2) return `${clauses[0]} and ${clauses[1]}`;
+  return `${clauses.slice(0, -1).join(', ')}, and ${clauses[clauses.length - 1]}`;
+};
+
+const formatAuditRowSummary = (row) => {
+  if (!row) return '';
+  const actorName = String(row.actor_name || 'System').trim();
+  const actorRole = String(row.actor_role || 'Superuser').trim();
+  const actorLabel = `${actorName} (${actorRole})`;
+  const changes = row.details?.changes;
+
+  if (row.action_type === 'PM_UPDATED' && Array.isArray(changes) && changes.length > 0) {
+    const pmName = String(row.target_name || 'Project Manager').trim();
+    if (changes.length === 1) {
+      const chg = changes[0];
+      const fieldName = formatAuditFieldLabel(chg.field);
+      const oldVal = formatAuditFieldValue(chg.field, chg.oldValue);
+      const newVal = formatAuditFieldValue(chg.field, chg.newValue);
+      const verb = fieldName === 'status' ? 'changed' : 'updated';
+      return `${actorLabel} ${verb} Project Manager ${formatPossessive(pmName)} ${fieldName} from ${oldVal} to ${newVal}.`;
+    }
+    const clauses = changes.map((chg) => {
+      const fieldName = formatAuditFieldLabel(chg.field);
+      const oldVal = formatAuditFieldValue(chg.field, chg.oldValue);
+      const newVal = formatAuditFieldValue(chg.field, chg.newValue);
+      return `${fieldName} from ${oldVal} to ${newVal}`;
+    });
+    return `${actorLabel} updated Project Manager ${pmName} by changing ${joinEnglishClauses(clauses)}.`;
+  }
+
+  const rawSummary = String(row.summary || '').trim();
+  if (rawSummary.endsWith('.')) return rawSummary;
+
+  const targetName = String(row.target_name || '').trim();
+  const projectTitle = String(row.details?.project_title || row.details?.title || targetName || 'Untitled Project').trim();
+  const memberName = String(row.details?.member_name || targetName.split('•')[0] || 'Member').trim();
+
+  switch (row.action_type) {
+    case 'PM_CREATED':
+      return `${actorLabel} created a new Project Manager profile for ${targetName || 'Project Manager'}.`;
+    case 'PM_REMOVED':
+      return `${actorLabel} permanently removed Project Manager ${targetName || 'Project Manager'} from the organization.`;
+    case 'MEMBER_ADDED':
+      return `${actorLabel} added ${memberName} to the project "${projectTitle}".`;
+    case 'MEMBER_REMOVED':
+      return `${actorLabel} removed ${memberName} from the project "${projectTitle}".`;
+    case 'PROJECT_DELETED':
+      return `${actorLabel} permanently deleted the project "${projectTitle}".`;
+    default:
+      return rawSummary ? (rawSummary.endsWith('.') ? rawSummary : `${rawSummary}.`) : `${actorLabel} performed an action.`;
+  }
+};
+
 const formatDetailKey = (key) => {
   return String(key)
     .replace(/_/g, ' ')
@@ -79,6 +176,8 @@ const formatDetailKey = (key) => {
 };
 
 export default function AuditLog() {
+  const { user } = useAuth();
+  const isSuperuser = user?.user_type === 'superuser';
   const [logs, setLogs] = useState([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -172,7 +271,7 @@ export default function AuditLog() {
             row.action_label,
             row.target_type,
             row.target_name,
-            row.summary,
+            formatAuditRowSummary(row),
             row.details ? JSON.stringify(row.details) : '',
           ]
             .map(escapeCsvField)
@@ -242,7 +341,9 @@ export default function AuditLog() {
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Permanent activity record tracking who did what and when across Project Managers, projects, and team memberships
+              {isSuperuser
+                ? 'Permanent activity record tracking who did what and when across Superusers, Project Managers, projects, tasks, and Contributors'
+                : 'Permanent activity record tracking who did what and when across your projects, tasks, workforce, and Contributor daily logs'}
             </p>
           </div>
         </div>
@@ -465,8 +566,11 @@ export default function AuditLog() {
 
                       {/* Summary */}
                       <td className="px-3.5 py-3 align-middle">
-                        <p className="text-slate-700 dark:text-slate-300 leading-snug line-clamp-2 group-hover:text-[var(--color-text-1)] transition-colors">
-                          {row.summary}
+                        <p
+                          className="text-slate-700 dark:text-slate-300 leading-snug line-clamp-2 group-hover:text-[var(--color-text-1)] transition-colors"
+                          title={formatAuditRowSummary(row)}
+                        >
+                          {formatAuditRowSummary(row)}
                         </p>
                       </td>
                     </tr>
@@ -541,7 +645,7 @@ export default function AuditLog() {
                 color: 'var(--color-text-1)',
               }}
             >
-              {selectedLog.summary}, {formatAuditTimestamp(selectedLog.created_at)}.
+              {formatAuditRowSummary(selectedLog).replace(/\.$/, '')} on {formatAuditTimestamp(selectedLog.created_at)}.
             </div>
 
             {/* Actor / Action / Target Metadata Grid */}

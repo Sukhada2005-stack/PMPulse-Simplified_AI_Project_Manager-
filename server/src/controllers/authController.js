@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
 import { signToken } from '../middleware/auth.js';
+import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 
 export const login = (req, res) => {
     try {
@@ -83,6 +84,23 @@ export const setPermanentPassword = (req, res) => {
         db.prepare('UPDATE users SET password_hash = ?, is_first_login = 0 WHERE id = ?').run(password_hash, user.id);
 
         const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+        recordAuditLog({
+            actor: updatedUser,
+            actionType: 'PASSWORD_CHANGED',
+            actionLabel: 'Updated',
+            actionCategory: 'updated',
+            targetType: 'Account',
+            targetId: updatedUser.id,
+            targetName: updatedUser.full_name,
+            summary: buildAuditEventSummary({
+                actionType: 'PASSWORD_CHANGED',
+                actor: updatedUser,
+                fallbackActorName: updatedUser.full_name,
+                targetName: updatedUser.full_name,
+            }),
+            details: { user_id: updatedUser.id, first_login_setup: true },
+            managerId: updatedUser.user_type === 'pm' ? updatedUser.id : (updatedUser.manager_id ?? null),
+        });
         const token = signToken(updatedUser);
         const { password_hash: _ph, ...safeUser } = updatedUser;
 
@@ -136,6 +154,25 @@ export const changePassword = (req, res) => {
         
         const stmt = db.prepare('UPDATE users SET password_hash = ?, is_first_login = 0 WHERE id = ?');
         stmt.run(password_hash, req.user.id);
+
+        const targetUser = db.prepare('SELECT manager_id FROM users WHERE id = ?').get(req.user.id);
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'PASSWORD_CHANGED',
+            actionLabel: 'Updated',
+            actionCategory: 'updated',
+            targetType: 'Account',
+            targetId: req.user.id,
+            targetName: req.user.full_name,
+            summary: buildAuditEventSummary({
+                actionType: 'PASSWORD_CHANGED',
+                actor: req.user,
+                fallbackActorName: 'User',
+                targetName: req.user.full_name,
+            }),
+            details: { user_id: req.user.id },
+            managerId: req.user.user_type === 'pm' ? req.user.id : (targetUser?.manager_id ?? null),
+        });
 
         res.json({ message: 'Password updated successfully' });
     } catch (err) {

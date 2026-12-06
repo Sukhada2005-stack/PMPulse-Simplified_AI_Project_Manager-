@@ -12,7 +12,9 @@ import {
   ShieldAlert,
   Trash2,
   Edit2,
-  ArrowRight
+  ArrowRight,
+  LayoutGrid,
+  Table as TableIcon
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import AICopilotPanel from './AICopilotPanel';
@@ -26,6 +28,9 @@ export default function SuperuserDashboard() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [selectedPM, setSelectedPM] = useState(null);
   const [selectedPMForDetails, setSelectedPMForDetails] = useState(null);
+  const [viewMode, setViewMode] = useState(() => {
+    try { return window.localStorage.getItem('pmpulse_pms_view_mode') || 'grid'; } catch (e) { return 'grid'; }
+  });
 
   // New PM form
   const [fullName, setFullName] = useState('');
@@ -225,7 +230,28 @@ export default function SuperuserDashboard() {
           </div>
         </div>
 
-        {/* Directory Grid */}
+        {/* View Mode Toggle below Superuser Administration Hub */}
+        <div className="flex items-center justify-end -mt-2">
+          <button
+            type="button"
+            onClick={() => {
+              const nextMode = viewMode === 'grid' ? 'table' : 'grid';
+              setViewMode(nextMode);
+              try { window.localStorage.setItem('pmpulse_pms_view_mode', nextMode); } catch (e) {}
+            }}
+            className="border rounded-md px-3.5 py-2 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 shadow-sm"
+            title={`Switch to ${viewMode === 'grid' ? 'Table' : 'Card'} View`}
+          >
+            {viewMode === 'grid' ? (
+              <TableIcon className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+            ) : (
+              <LayoutGrid className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+            )}
+            <span>Toggle View</span>
+          </button>
+        </div>
+
+        {/* Directory Grid / Table */}
         {loading ? (
           <div className="py-20 text-center jira-card" style={{ background: 'var(--color-surface-solid)' }}>
             <RefreshCw className="w-8 h-8 animate-spin text-[var(--accent-gold)] mx-auto mb-2" />
@@ -235,7 +261,7 @@ export default function SuperuserDashboard() {
           <div className="jira-card p-10 text-center rounded-xl" style={{ background: 'var(--color-surface-solid)', color: 'var(--color-text-3)' }}>
             No Project Managers found.
           </div>
-        ) : (
+        ) : viewMode === 'grid' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredPMs.map(pm => (
               <div
@@ -301,6 +327,87 @@ export default function SuperuserDashboard() {
                 </div>
               </div>
             ))}
+          </div>
+        ) : (
+          <div className="jira-card overflow-hidden" style={{ background: 'var(--color-surface-solid)' }}>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left border-collapse">
+                <thead>
+                  <tr
+                    className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700"
+                    style={{ background: 'var(--table-th-bg)' }}
+                  >
+                    <th className="px-4 py-3">Project Manager</th>
+                    <th className="px-4 py-3">Designation</th>
+                    <th className="px-4 py-3">Work Email</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-700/50">
+                  {filteredPMs.map(pm => (
+                    <tr
+                      key={pm.id}
+                      onClick={() => setSelectedPMForDetails(pm)}
+                      className="hover:bg-slate-50/90 dark:hover:bg-slate-800/45 transition-colors cursor-pointer group"
+                    >
+                      <td className="px-4 py-3.5 font-semibold" style={{ color: 'var(--color-text-1)' }}>
+                        {pm.full_name}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs font-medium text-[var(--accent-gold)]">
+                        {pm.role_title || 'NULL'}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <div className="flex items-center gap-2 text-xs" style={{ color: 'var(--color-text-2)' }}>
+                          <Mail className="w-3.5 h-3.5 text-gray-400 flex-shrink-0" />
+                          <span className="font-mono text-[11px]">{pm.email}</span>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <span className={`lozenge ${pm.status === 'inactive' ? 'bg-slate-700/60 text-slate-300 border border-slate-600' : 'lozenge-success'}`}>
+                          {pm.status === 'inactive' ? 'Inactive' : 'Active'}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedPMForDetails(pm);
+                            }}
+                            className="btn-secondary py-1 px-2.5 text-xs font-semibold flex items-center gap-1.5 hover:border-[var(--accent-gold)] hover:text-[var(--accent-gold)] transition-all cursor-pointer"
+                            title="View Details Page"
+                          >
+                            <span>Details</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenEdit(pm);
+                            }}
+                            className="text-gray-400 hover:text-[var(--accent-gold)] p-1 rounded transition-colors cursor-pointer"
+                            title="Edit Project Manager"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRemovePM(pm.id, pm.full_name);
+                            }}
+                            className="text-gray-500 hover:text-red-400 p-1 rounded transition-colors cursor-pointer"
+                            title="Remove Project Manager"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </div>

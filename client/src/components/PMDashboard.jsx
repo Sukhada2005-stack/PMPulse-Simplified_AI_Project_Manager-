@@ -6,6 +6,7 @@ import { Layout, Upload, Loader2, Inbox, Trash2, Plus, Users, X, FileText, Uploa
 import TaskFilterPanel from './TaskFilterPanel';
 import AICopilotPanel from './AICopilotPanel';
 import ExecutiveSprintReportModal from './ExecutiveSprintReportModal';
+import { getPrioritySurfaceClasses } from '../utils/taskPriorityHighlight';
 const getSafeStorage = (key, fallback) => {
     if (typeof window === 'undefined') return fallback;
     try {
@@ -3064,7 +3065,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                               <tr 
                                 key={task.id || idx} 
                                 onClick={() => { if (isMultiSelectMode) { setSelectedTasks(prev => prev.some(t => t === task) ? prev.filter(t => t !== task) : [...prev, task]); } else { setActionModalTasks([task]); } }}
-                                className={`border-b border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer transition-colors ${selectedTasks.some(t => t === task) ? 'bg-yellow-500/10 dark:bg-yellow-500/20' : ''}`}
+                                className={`border-b border-slate-200 dark:border-slate-800 cursor-pointer transition-colors ${getPrioritySurfaceClasses(displayPriority, displayDueDate, displayStatus, 'row', selectedTasks.some(t => t === task))}`}
                               >
                                 <td className="px-4 py-3 text-slate-900 dark:text-white">{task['Issue / Task / Enhancement'] || 'Untitled Task'}</td>
                                 <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{displayStatus}</td>
@@ -3183,7 +3184,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                       </tr>
                     ) : (
                       filteredListTasks.map((task) => (
-                        <tr key={task.id || task.key} className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors group ${editingTaskId === task.id ? 'editing-active' : ''}`}>
+                        <tr key={task.id || task.key} className={`transition-colors group ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'row')} ${editingTaskId === task.id ? 'editing-active' : ''}`}>
                           
                           {/* Type: Dynamic Dropdown */}
                           <td className="px-2 py-2">
@@ -3408,7 +3409,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                       </tr>
                     ) : (
                       filteredSprintBacklogTasks.map((task, index) => (
-                        <tr key={task.id || task.key || `backlog-${index}`} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                        <tr key={task.id || task.key || `backlog-${index}`} className={`transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'row')}`}>
                           <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{task.type || 'Task'}</td>
                           <td className="px-4 py-3 text-blue-600 dark:text-blue-400">
                             <span className="inline-flex items-center gap-1.5">
@@ -3529,7 +3530,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                         key={task.id} 
                         draggable 
                         onDragStart={(e) => handleDragStart(e, task.id, column)}
-                        className={`relative bg-white dark:bg-slate-900 p-3 rounded-lg shadow-sm border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 transition-colors ${editingTaskId === task.id ? 'editing-active' : ''}`}
+                        className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
                       >
                         {/* Three-dots Action Menu */}
                         <div className="absolute top-2 right-2 action-menu-container z-20">
@@ -3716,7 +3717,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             key={task.id} 
                             draggable 
                             onDragStart={(e) => handleDragStart(e, task.id, dropId)}
-                            className={`relative bg-white dark:bg-slate-900 p-3 rounded-lg shadow-sm border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 transition-colors ${editingTaskId === task.id ? 'editing-active' : ''}`}
+                            className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
                           >
                             {/* Three-dots Action Menu */}
                             <div className="absolute top-2 right-2 action-menu-container z-20">

@@ -1,6 +1,6 @@
 import db from '../db/database.js';
 import * as xlsx from 'xlsx';
-import { recordAuditLog, formatActorRole } from '../utils/auditLogger.js';
+import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 
 const normalizeTaskTitle = (str) => {
     if (!str) return '';
@@ -43,6 +43,29 @@ export const createProject = (req, res) => {
         }
 
         const project = db.prepare('SELECT * FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'PROJECT_CREATED',
+            actionLabel: 'Created',
+            actionCategory: 'created',
+            targetType: 'Project',
+            targetId: project.id,
+            targetName: project.title,
+            summary: buildAuditEventSummary({
+                actionType: 'PROJECT_CREATED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                projectTitle: project.title,
+            }),
+            details: {
+                project_id: project.id,
+                category: project.category,
+                priority: project.priority,
+                status: project.status,
+                member_count: Array.isArray(member_ids) ? member_ids.length : 0,
+            },
+            managerId: req.user.id,
+        });
         res.status(201).json({ message: 'Project created successfully', project });
     } catch (err) {
         console.error('Create project error:', err);
@@ -180,6 +203,29 @@ export const createTask = (req, res) => {
         }
 
         const createdTask = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId);
+        const parentProj = db.prepare('SELECT title, manager_id FROM projects WHERE id = ?').get(projectId);
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'TASK_CREATED',
+            actionLabel: 'Created',
+            actionCategory: 'created',
+            targetType: 'Task',
+            targetId: createdTask.id,
+            targetName: `${createdTask.title} • ${parentProj?.title || `Project #${projectId}`}`,
+            summary: buildAuditEventSummary({
+                actionType: 'TASK_CREATED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                taskTitle: createdTask.title,
+                projectTitle: parentProj?.title || `Project #${projectId}`,
+            }),
+            details: {
+                task_id: createdTask.id,
+                project_id: Number(projectId),
+                project_title: parentProj?.title || null,
+            },
+            managerId: parentProj?.manager_id || req.user.id,
+        });
         res.status(201).json({ message: 'Task provisioned successfully', task: createdTask });
     } catch (err) {
         console.error('Create task error:', err);
@@ -284,7 +330,13 @@ export const addProjectMember = (req, res) => {
             targetType: 'Project',
             targetId: project.id,
             targetName: `${employee.full_name} • ${project.title}`,
-            summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) added ${employee.full_name} to project ${project.title}`,
+            summary: buildAuditEventSummary({
+                actionType: 'MEMBER_ADDED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                memberName: employee.full_name,
+                projectTitle: project.title,
+            }),
             details: {
                 project_id: project.id,
                 project_title: project.title,
@@ -293,6 +345,7 @@ export const addProjectMember = (req, res) => {
                 member_email: employee.email,
                 member_role: employee.role_title,
             },
+            managerId: req.user.id,
         });
 
         res.status(201).json({ message: `${employee.full_name} has been added to "${project.title}" successfully.` });
@@ -308,7 +361,7 @@ export const updateProject = (req, res) => {
         const projectId = parseInt(req.params.id, 10);
         const { title, description, start_date, end_date, status, priority, category, member_ids } = req.body;
 
-        const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        const project = db.prepare('SELECT * FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -386,7 +439,13 @@ export const updateProject = (req, res) => {
                             targetType: 'Project',
                             targetId: projectId,
                             targetName: `${addedUser.full_name} • ${projectTitle}`,
-                            summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) added ${addedUser.full_name} to project ${projectTitle}`,
+                            summary: buildAuditEventSummary({
+                                actionType: 'MEMBER_ADDED',
+                                actor: req.user,
+                                fallbackActorName: 'PM',
+                                memberName: addedUser.full_name,
+                                projectTitle,
+                            }),
                             details: {
                                 project_id: projectId,
                                 project_title: projectTitle,
@@ -395,6 +454,7 @@ export const updateProject = (req, res) => {
                                 member_email: addedUser.email,
                                 member_role: addedUser.role_title,
                             },
+                            managerId: req.user.id,
                         });
                     }
                 }
@@ -410,7 +470,13 @@ export const updateProject = (req, res) => {
                         targetType: 'Project',
                         targetId: projectId,
                         targetName: `${removedUser.full_name} • ${projectTitle}`,
-                        summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) removed ${removedUser.full_name} from project ${projectTitle}`,
+                        summary: buildAuditEventSummary({
+                            actionType: 'MEMBER_REMOVED',
+                            actor: req.user,
+                            fallbackActorName: 'PM',
+                            memberName: removedUser.full_name,
+                            projectTitle,
+                        }),
                         details: {
                             project_id: projectId,
                             project_title: projectTitle,
@@ -419,12 +485,55 @@ export const updateProject = (req, res) => {
                             member_email: removedUser.email,
                             member_role: removedUser.role_title,
                         },
+                        managerId: req.user.id,
                     });
                 }
             });
         }
 
         const updatedProject = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+        const projectChanges = [];
+        if (updatedProject.title !== project.title) {
+            projectChanges.push({ field: 'Title', oldValue: project.title, newValue: updatedProject.title });
+        }
+        if ((updatedProject.status || '') !== (project.status || '')) {
+            projectChanges.push({ field: 'Status', oldValue: project.status, newValue: updatedProject.status });
+        }
+        if ((updatedProject.priority || '') !== (project.priority || '')) {
+            projectChanges.push({ field: 'Priority', oldValue: project.priority, newValue: updatedProject.priority });
+        }
+        if ((updatedProject.category || '') !== (project.category || '')) {
+            projectChanges.push({ field: 'Category', oldValue: project.category, newValue: updatedProject.category });
+        }
+        if ((updatedProject.start_date || '') !== (project.start_date || '')) {
+            projectChanges.push({ field: 'Start Date', oldValue: project.start_date || 'Not set', newValue: updatedProject.start_date || 'Not set' });
+        }
+        if ((updatedProject.end_date || '') !== (project.end_date || '')) {
+            projectChanges.push({ field: 'End Date', oldValue: project.end_date || 'Not set', newValue: updatedProject.end_date || 'Not set' });
+        }
+        if (projectChanges.length > 0) {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'PROJECT_UPDATED',
+                actionLabel: 'Updated',
+                actionCategory: 'updated',
+                targetType: 'Project',
+                targetId: updatedProject.id,
+                targetName: updatedProject.title,
+                summary: buildAuditEventSummary({
+                    actionType: 'PROJECT_UPDATED',
+                    actor: req.user,
+                    fallbackActorName: 'PM',
+                    projectTitle: updatedProject.title,
+                    changes: projectChanges,
+                }),
+                details: {
+                    project_id: updatedProject.id,
+                    changes: projectChanges,
+                },
+                managerId: req.user.id,
+            });
+        }
         res.json({ message: 'Project updated successfully', project: updatedProject });
     } catch (err) {
         console.error('updateProject error:', err);
@@ -463,7 +572,12 @@ export const deleteProject = (req, res) => {
             targetType: 'Project',
             targetId: project.id,
             targetName: project.title,
-            summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) deleted project ${project.title}`,
+            summary: buildAuditEventSummary({
+                actionType: 'PROJECT_DELETED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                projectTitle: project.title,
+            }),
             details: {
                 project_id: project.id,
                 title: project.title,
@@ -475,6 +589,7 @@ export const deleteProject = (req, res) => {
                 tasks_removed: taskCountRow?.cnt || 0,
                 members_unlinked: memberCountRow?.cnt || 0,
             },
+            managerId: req.user.id,
         });
 
         res.json({ message: 'Project deleted successfully' });
@@ -518,7 +633,13 @@ export const removeProjectMember = (req, res) => {
                 targetType: 'Project',
                 targetId: project.id,
                 targetName: `${memberName} • ${project.title}`,
-                summary: `${req.user?.full_name || 'PM'} (${formatActorRole(req.user?.user_type)}) removed ${memberName} from project ${project.title}`,
+                summary: buildAuditEventSummary({
+                    actionType: 'MEMBER_REMOVED',
+                    actor: req.user,
+                    fallbackActorName: 'PM',
+                    memberName,
+                    projectTitle: project.title,
+                }),
                 details: {
                     project_id: project.id,
                     project_title: project.title,
@@ -527,6 +648,7 @@ export const removeProjectMember = (req, res) => {
                     member_email: memberUser?.email || null,
                     member_role: memberUser?.role_title || null,
                 },
+                managerId: req.user.id,
             });
         }
 
@@ -645,7 +767,7 @@ export const createWorkspaceTask = (req, res) => {
         const taskKey = key || task_key || null;
 
         // Verify project exists
-        const project = db.prepare('SELECT id, manager_id FROM projects WHERE id = ?').get(projectId);
+        const project = db.prepare('SELECT id, title, manager_id FROM projects WHERE id = ?').get(projectId);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -715,6 +837,32 @@ export const createWorkspaceTask = (req, res) => {
             'task_key': createdTask.task_key || `VVM-${createdTask.id}`
         };
 
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'TASK_CREATED',
+            actionLabel: 'Created',
+            actionCategory: 'created',
+            targetType: 'Task',
+            targetId: createdTask.id,
+            targetName: `${createdTask.title} • ${project.title}`,
+            summary: buildAuditEventSummary({
+                actionType: 'TASK_CREATED',
+                actor: req.user,
+                fallbackActorName: 'User',
+                taskTitle: createdTask.title,
+                projectTitle: project.title,
+            }),
+            details: {
+                task_id: createdTask.id,
+                project_id: projectId,
+                project_title: project.title,
+                status: createdTask.status,
+                priority: createdTask.priority,
+                assignee: createdTask.assignee || 'Unassigned',
+            },
+            managerId: project.manager_id || req.user.id,
+        });
+
         res.status(201).json({ message: 'Task created successfully', task: mappedTask });
     } catch (err) {
         console.error('createWorkspaceTask error:', err);
@@ -748,6 +896,16 @@ export const updateWorkspaceTask = (req, res) => {
                 }
             }
         }
+
+        const previousTaskSnapshot = task ? {
+            title: task.title,
+            status: task.status || 'To Do',
+            priority: task.priority || 'Medium',
+            due_date: task.due_date || '',
+            assignee: db.prepare(`
+                SELECT u.full_name FROM task_assignees ta JOIN users u ON ta.user_id = u.id WHERE ta.task_id = ? LIMIT 1
+            `).get(task.id)?.full_name || 'Unassigned',
+        } : null;
 
         if (!task) {
             // Create if it doesn't exist yet in the database
@@ -884,6 +1042,81 @@ export const updateWorkspaceTask = (req, res) => {
             'key': updatedTask.task_key || `VVM-${updatedTask.id}`,
             'task_key': updatedTask.task_key || `VVM-${updatedTask.id}`
         };
+
+        const projMeta = db.prepare('SELECT title, manager_id FROM projects WHERE id = ?').get(projectId);
+        const projTitle = projMeta?.title || `Project #${projectId}`;
+        const resolvedManagerId = projMeta?.manager_id || updatedTask.manager_id || req.user.id;
+
+        if (!previousTaskSnapshot) {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'TASK_CREATED',
+                actionLabel: 'Created',
+                actionCategory: 'created',
+                targetType: 'Task',
+                targetId: updatedTask.id,
+                targetName: `${updatedTask.title} • ${projTitle}`,
+                summary: buildAuditEventSummary({
+                    actionType: 'TASK_CREATED',
+                    actor: req.user,
+                    fallbackActorName: 'User',
+                    taskTitle: updatedTask.title,
+                    projectTitle: projTitle,
+                }),
+                details: {
+                    task_id: updatedTask.id,
+                    project_id: projectId,
+                    project_title: projTitle,
+                    status: updatedTask.status || 'To Do',
+                    priority: updatedTask.priority || 'Medium',
+                    assignee: updatedTask.assignee || 'Unassigned',
+                },
+                managerId: resolvedManagerId,
+            });
+        } else {
+            const taskChanges = [];
+            if ((updatedTask.title || '') !== (previousTaskSnapshot.title || '')) {
+                taskChanges.push({ field: 'Title', oldValue: previousTaskSnapshot.title, newValue: updatedTask.title });
+            }
+            if ((updatedTask.status || 'To Do') !== (previousTaskSnapshot.status || 'To Do')) {
+                taskChanges.push({ field: 'Status', oldValue: previousTaskSnapshot.status, newValue: updatedTask.status || 'To Do' });
+            }
+            if ((updatedTask.priority || 'Medium') !== (previousTaskSnapshot.priority || 'Medium')) {
+                taskChanges.push({ field: 'Priority', oldValue: previousTaskSnapshot.priority, newValue: updatedTask.priority || 'Medium' });
+            }
+            if ((updatedTask.due_date || '') !== (previousTaskSnapshot.due_date || '')) {
+                taskChanges.push({ field: 'Due Date', oldValue: previousTaskSnapshot.due_date || 'Not set', newValue: updatedTask.due_date || 'Not set' });
+            }
+            if ((updatedTask.assignee || 'Unassigned') !== (previousTaskSnapshot.assignee || 'Unassigned')) {
+                taskChanges.push({ field: 'Assignee', oldValue: previousTaskSnapshot.assignee, newValue: updatedTask.assignee || 'Unassigned' });
+            }
+            if (taskChanges.length > 0) {
+                recordAuditLog({
+                    actor: req.user,
+                    actionType: 'TASK_UPDATED',
+                    actionLabel: 'Updated',
+                    actionCategory: 'updated',
+                    targetType: 'Task',
+                    targetId: updatedTask.id,
+                    targetName: `${updatedTask.title} • ${projTitle}`,
+                    summary: buildAuditEventSummary({
+                        actionType: 'TASK_UPDATED',
+                        actor: req.user,
+                        fallbackActorName: 'User',
+                        taskTitle: updatedTask.title,
+                        projectTitle: projTitle,
+                        changes: taskChanges,
+                    }),
+                    details: {
+                        task_id: updatedTask.id,
+                        project_id: projectId,
+                        project_title: projTitle,
+                        changes: taskChanges,
+                    },
+                    managerId: resolvedManagerId,
+                });
+            }
+        }
 
         res.json({ message: 'Task updated successfully', task: mappedTask });
     } catch (err) {
@@ -1025,12 +1258,12 @@ export const deleteWorkspaceTask = (req, res) => {
         const projectId = parseInt(req.params.id, 10);
         const taskId = parseInt(req.params.taskId, 10);
 
-        const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        const project = db.prepare('SELECT id, title FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
 
-        const task = db.prepare('SELECT id FROM tasks WHERE id = ? AND project_id = ?').get(taskId, projectId);
+        const task = db.prepare('SELECT id, title FROM tasks WHERE id = ? AND project_id = ?').get(taskId, projectId);
         if (!task) {
             return res.status(404).json({ error: 'Task not found' });
         }
@@ -1040,6 +1273,30 @@ export const deleteWorkspaceTask = (req, res) => {
             db.prepare('DELETE FROM task_assignees WHERE task_id = ?').run(taskId);
             db.prepare('DELETE FROM tasks WHERE id = ? AND project_id = ?').run(taskId, projectId);
         })();
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'TASK_DELETED',
+            actionLabel: 'Deleted',
+            actionCategory: 'deleted',
+            targetType: 'Task',
+            targetId: task.id,
+            targetName: `${task.title} • ${project.title}`,
+            summary: buildAuditEventSummary({
+                actionType: 'TASK_DELETED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                taskTitle: task.title,
+                projectTitle: project.title,
+            }),
+            details: {
+                task_id: task.id,
+                task_title: task.title,
+                project_id: projectId,
+                project_title: project.title,
+            },
+            managerId: req.user.id,
+        });
 
         res.json({ message: 'Task deleted successfully', taskId });
     } catch (err) {
@@ -1058,7 +1315,7 @@ export const importProjectTasks = (req, res) => {
             return res.status(400).json({ error: 'No file uploaded' });
         }
 
-        const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        const project = db.prepare('SELECT id, title FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1203,6 +1460,30 @@ export const importProjectTasks = (req, res) => {
             'task_key': t.task_key || `VVM-${t.id}`
         }));
 
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'TASKS_IMPORTED',
+            actionLabel: 'Imported',
+            actionCategory: 'created',
+            targetType: 'Project',
+            targetId: projectId,
+            targetName: project.title,
+            summary: buildAuditEventSummary({
+                actionType: 'TASKS_IMPORTED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                projectTitle: project.title,
+                extraText: `${rows.length} task${rows.length === 1 ? '' : 's'}`,
+            }),
+            details: {
+                project_id: projectId,
+                project_title: project.title,
+                imported_count: rows.length,
+                file_name: file.originalname || null,
+            },
+            managerId: req.user.id,
+        });
+
         res.json({ message: 'Tasks imported successfully', tasks: mappedTasks });
     } catch (err) {
         console.error('importProjectTasks error:', err);
@@ -1216,10 +1497,11 @@ export const deleteProjectTasks = (req, res) => {
         const projectId = parseInt(req.params.id, 10);
         
         // Verify project belongs to PM
-        const project = db.prepare('SELECT id FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
+        const project = db.prepare('SELECT id, title FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
+        const taskCountRow = db.prepare('SELECT COUNT(*) as cnt FROM tasks WHERE project_id = ?').get(projectId);
         
         // Use a transaction to safely clean up all tasks and related entries
         const deleteTasksTransaction = db.transaction(() => {
@@ -1232,6 +1514,29 @@ export const deleteProjectTasks = (req, res) => {
         });
 
         deleteTasksTransaction();
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'TASK_DELETED',
+            actionLabel: 'Cleared Tasks',
+            actionCategory: 'deleted',
+            targetType: 'Project',
+            targetId: projectId,
+            targetName: project.title,
+            summary: buildAuditEventSummary({
+                actionType: 'TASK_DELETED',
+                actor: req.user,
+                fallbackActorName: 'PM',
+                taskTitle: `All ${taskCountRow?.cnt || 0} project tasks`,
+                projectTitle: project.title,
+            }),
+            details: {
+                project_id: projectId,
+                project_title: project.title,
+                tasks_removed: taskCountRow?.cnt || 0,
+            },
+            managerId: req.user.id,
+        });
 
         res.json({ message: 'All imported tasks have been removed successfully' });
     } catch (err) {
@@ -1288,6 +1593,32 @@ export const createProjectDoc = (req, res) => {
             newDocId = info.lastInsertRowid;
         }
 
+        const parentProj = db.prepare('SELECT title, manager_id FROM projects WHERE id = ?').get(projectId);
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'DOCUMENT_UPLOADED',
+            actionLabel: 'Uploaded',
+            actionCategory: 'created',
+            targetType: 'Document',
+            targetId: newDocId,
+            targetName: `${name} • ${parentProj?.title || `Project #${projectId}`}`,
+            summary: buildAuditEventSummary({
+                actionType: 'DOCUMENT_UPLOADED',
+                actor: req.user,
+                fallbackActorName: 'User',
+                docName: name,
+                projectTitle: parentProj?.title || `Project #${projectId}`,
+            }),
+            details: {
+                doc_id: newDocId,
+                doc_name: name,
+                extension: ext,
+                project_id: projectId,
+                project_title: parentProj?.title || null,
+            },
+            managerId: parentProj?.manager_id || null,
+        });
+
         res.json({
             success: true,
             doc: {
@@ -1312,11 +1643,40 @@ export const deleteProjectDoc = (req, res) => {
         const projectId = parseInt(req.params.id, 10);
         const docId = parseInt(req.params.docId, 10);
 
+        const docRow = db.prepare('SELECT id, name FROM project_documents WHERE id = ? AND project_id = ?').get(docId, projectId);
+        const parentProj = db.prepare('SELECT title, manager_id FROM projects WHERE id = ?').get(projectId);
+
         const stmt = db.prepare(`
             DELETE FROM project_documents
             WHERE id = ? AND project_id = ?
         `);
         stmt.run(docId, projectId);
+
+        if (docRow) {
+            recordAuditLog({
+                actor: req.user,
+                actionType: 'DOCUMENT_DELETED',
+                actionLabel: 'Deleted',
+                actionCategory: 'deleted',
+                targetType: 'Document',
+                targetId: docId,
+                targetName: `${docRow.name} • ${parentProj?.title || `Project #${projectId}`}`,
+                summary: buildAuditEventSummary({
+                    actionType: 'DOCUMENT_DELETED',
+                    actor: req.user,
+                    fallbackActorName: 'User',
+                    docName: docRow.name,
+                    projectTitle: parentProj?.title || `Project #${projectId}`,
+                }),
+                details: {
+                    doc_id: docId,
+                    doc_name: docRow.name,
+                    project_id: projectId,
+                    project_title: parentProj?.title || null,
+                },
+                managerId: parentProj?.manager_id || null,
+            });
+        }
 
         res.json({ success: true, message: 'Document deleted successfully' });
     } catch (err) {

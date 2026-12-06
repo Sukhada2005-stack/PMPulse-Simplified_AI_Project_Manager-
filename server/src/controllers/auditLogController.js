@@ -1,8 +1,9 @@
 import db from '../db/database.js';
 
 /**
- * Read-only Audit Log query endpoint (Superuser only).
- * Supports search, date filtering, actor filtering, action category/label filtering, and pagination.
+ * Read-only Audit Log query endpoint (Superuser and PM).
+ * Superuser sees all system activity (Superuser, PMs, and Contributors).
+ * PM sees activity scoped to their workspace, projects, and team Contributors.
  * No edit or delete endpoints exist — audit_logs are strictly append-only.
  */
 export const getAuditLogs = (req, res) => {
@@ -34,8 +35,27 @@ export const getAuditLogs = (req, res) => {
       }
     }
 
-    const conditions = [];
-    const params = [];
+    const scopeConditions = [];
+    const scopeParams = [];
+    if (req.user?.user_type === 'pm') {
+      const pmId = Number(req.user.id);
+      scopeConditions.push(`(
+        actor_id = ?
+        OR manager_id = ?
+        OR (
+          manager_id IS NULL
+          AND actor_id IN (
+            SELECT id FROM users WHERE manager_id = ?
+            UNION
+            SELECT user_id FROM pm_workforce WHERE manager_id = ?
+          )
+        )
+      )`);
+      scopeParams.push(pmId, pmId, pmId, pmId);
+    }
+
+    const conditions = [...scopeConditions];
+    const params = [...scopeParams];
 
     const cleanSearch = String(search || '').trim();
     if (cleanSearch) {
@@ -127,11 +147,13 @@ export const getAuditLogs = (req, res) => {
       };
     });
 
+    const actorWhereClause = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const actors = db.prepare(`
       SELECT DISTINCT actor_name
       FROM audit_logs
+      ${actorWhereClause}
       ORDER BY actor_name ASC
-    `).all().map(a => a.actor_name);
+    `).all(...scopeParams).map(a => a.actor_name);
 
     res.json({
       logs: parsedLogs,
