@@ -19,6 +19,7 @@
     "express-rate-limit": "^8.7.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.3.0",
+    "nodemailer": "^10.6.4",
     "pulsepm-desktop": "file:..",
     "xlsx": "^0.18.5"
   }

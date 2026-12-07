@@ -1,15 +1,32 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
 import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
+import { sendPMCredentialsEmail } from '../utils/mailer.js';
 
-export const createPM = (req, res) => {
+const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export const createPM = async (req, res) => {
     try {
-        const { full_name, email, password, role_title, designation, employment_type } = req.body;
-        if (!full_name || !email || !password) {
-            return res.status(400).json({ error: 'Full name, email, and password are required' });
+        const {
+            full_name,
+            email,
+            gmail_id,
+            password,
+            role_title,
+            designation,
+            employment_type,
+            login_url,
+        } = req.body;
+        if (!full_name || !email || !gmail_id || !password) {
+            return res.status(400).json({ error: 'Full name, work email, personal GmailId, and password are required' });
         }
 
         const cleanEmail = String(email).trim().toLowerCase();
+        const cleanGmail = String(gmail_id).trim().toLowerCase();
+        if (!EMAIL_FORMAT_REGEX.test(cleanGmail)) {
+            return res.status(400).json({ error: 'Please enter a valid personal GmailId' });
+        }
+
         const existing = db.prepare('SELECT id FROM users WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
         if (existing) {
             return res.status(409).json({ error: 'A user with this email already exists' });
@@ -24,10 +41,10 @@ export const createPM = (req, res) => {
             : 'Full Time Contributor';
         
         const stmt = db.prepare(`
-            INSERT INTO users (email, password_hash, full_name, role_title, employment_type, user_type, status, is_first_login)
-            VALUES (?, ?, ?, ?, ?, 'pm', 'active', 1)
+            INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, employment_type, user_type, status, is_first_login)
+            VALUES (?, ?, ?, ?, ?, ?, 'pm', 'active', 1)
         `);
-        const result = stmt.run(cleanEmail, password_hash, full_name.trim(), cleanDesignation, cleanEmploymentType);
+        const result = stmt.run(cleanEmail, cleanGmail, password_hash, full_name.trim(), cleanDesignation, cleanEmploymentType);
         const newPMId = result.lastInsertRowid;
 
         // Initialize personal profile with PM's full_name and designation pre-filled
@@ -37,9 +54,25 @@ export const createPM = (req, res) => {
         `).run(newPMId, full_name.trim(), cleanDesignation);
 
         const newPM = db.prepare(`
-            SELECT id, email, full_name, role_title, employment_type, user_type, status, created_at 
+            SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, created_at 
             FROM users WHERE id = ?
         `).get(newPMId);
+
+        const resolvedLoginUrl = String(
+            login_url ||
+            process.env.APP_LOGIN_URL ||
+            process.env.FRONTEND_URL ||
+            req.headers.origin ||
+            `${req.protocol}://${req.get('host')}`
+        ).trim().replace(/\/+$/, '');
+
+        const mailResult = await sendPMCredentialsEmail({
+            to: cleanGmail,
+            fullName: newPM.full_name,
+            workEmail: newPM.email,
+            temporaryPassword: password,
+            loginUrl: resolvedLoginUrl,
+        });
 
         recordAuditLog({
             actor: req.user,
@@ -58,13 +91,19 @@ export const createPM = (req, res) => {
             details: {
                 pm_id: newPM.id,
                 email: newPM.email,
+                gmail_id: newPM.gmail_id,
                 designation: newPM.role_title || 'NULL',
                 job_type: newPM.employment_type,
                 status: newPM.status,
+                credentials_emailed: Boolean(mailResult?.sent),
             },
         });
 
-        res.status(201).json({ message: 'Project Manager created successfully', pm: newPM });
+        res.status(201).json({
+            message: 'Project Manager created successfully',
+            pm: newPM,
+            mail: mailResult,
+        });
     } catch (err) {
         console.error('Create PM error:', err);
         res.status(500).json({ error: err.message });

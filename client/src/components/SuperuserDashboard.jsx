@@ -35,6 +35,7 @@ export default function SuperuserDashboard() {
   // New PM form
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
+  const [gmailId, setGmailId] = useState('');
   const [designation, setDesignation] = useState('');
   const [employmentType, setEmploymentType] = useState('Full Time Contributor');
   const [password, setPassword] = useState('password123');
@@ -126,24 +127,38 @@ export default function SuperuserDashboard() {
 
   const handleCreatePM = async (e) => {
     e.preventDefault();
-    if (!fullName || !email || !password) {
-      alert('Please fill out all fields.');
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim();
+    const cleanGmail = gmailId.trim();
+    if (!cleanName || !cleanEmail || !cleanGmail || !password) {
+      alert('Please fill out all required fields.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanGmail)) {
+      alert('Please enter a valid Personal GmailId (e.g. alex.mercer@gmail.com).');
       return;
     }
 
     setSubmitting(true);
     try {
-      await api.pms.create({
-        full_name: fullName,
-        email,
+      const res = await api.pms.create({
+        full_name: cleanName,
+        email: cleanEmail,
+        gmail_id: cleanGmail.toLowerCase(),
         role_title: designation,
         employment_type: employmentType,
-        password
+        password,
+        login_url: window.location.origin,
       });
-      alert(`Project Manager profile for ${fullName} created successfully!`);
+      if (res?.mail?.sent) {
+        alert(`Project Manager profile for ${cleanName} created successfully!\nCredentials emailed to ${res.mail.recipient}.`);
+      } else {
+        alert(`Project Manager profile for ${cleanName} created, but credentials email was not delivered (${res?.mail?.reason || 'SMTP not configured'}).`);
+      }
       setShowAddModal(false);
       setFullName('');
       setEmail('');
+      setGmailId('');
       setDesignation('');
       setEmploymentType('Full Time Contributor');
       setPassword('password123');
@@ -462,6 +477,22 @@ export default function SuperuserDashboard() {
                   placeholder="e.g. alex.mercer@pulsepm.internal"
                   className="jira-input"
                 />
+              </div>
+
+              <div>
+                <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>Personal GmailId *</label>
+                <div className="relative">
+                  <Mail className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={gmailId}
+                    onChange={(e) => setGmailId(e.target.value)}
+                    placeholder="e.g. alex.mercer@gmail.com"
+                    className="jira-input"
+                    style={{ paddingLeft: '2.25rem' }}
+                  />
+                </div>
               </div>
 
               <div>
