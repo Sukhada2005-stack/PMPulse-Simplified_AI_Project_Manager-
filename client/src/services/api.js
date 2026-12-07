@@ -63,13 +63,6 @@ export const api = {
       body: JSON.stringify({ email: String(email).trim().toLowerCase(), initial_password: initialPassword, new_password: newPassword })
     })
   },
-  profile: {
-    getMe: () => request('/profile/me'),
-    updateMe: (data) => request('/profile/me', {
-      method: 'PUT',
-      body: JSON.stringify(data)
-    })
-  },
   employees: {
     getAll: () => request('/employees'),
     getPool: () => request('/employees/pool'),
@@ -240,7 +233,8 @@ export const api = {
     })
   },
   profile: {
-    getMe: () => request('/profile/me'),
+    getMe: () => request('/profile/me', { cache: 'no-store' }),
+    getByUserId: (userId) => request(`/profile/${userId}`, { cache: 'no-store' }),
     updateMe: (data) => request('/profile/me', {
       method: 'PUT',
       body: JSON.stringify(data)

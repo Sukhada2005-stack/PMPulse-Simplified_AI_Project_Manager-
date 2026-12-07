@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { getAuthToken, getStoredUser, getTabItem, setTabItem } from '../utils/tabSession';
@@ -230,6 +231,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
   const [selectedTasks, setSelectedTasks] = useState([]);
   const [isMultiSelectMode, setIsMultiSelectMode] = useState(false);
   const [actionModalTasks, setActionModalTasks] = useState(null);
+  const [completedTaskConfirmTarget, setCompletedTaskConfirmTarget] = useState(null);
   const [pullOrigin, setPullOrigin] = useState(null);
   const [isCreationSourceModalOpen, setIsCreationSourceModalOpen] = useState(false);
   const [isBacklogPickerOpen, setIsBacklogPickerOpen] = useState(false);
@@ -1427,51 +1429,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
   }, [selectedWorkspace?.id]);
 
   const autoCompleteSprintInternal = () => {
-    const wsId = selectedWorkspace?.id;
-    if (!wsId) return;
-
-    let nextSprintBacklog = [...sprintBacklogTasks];
-    if (listTasks.length > 0) {
-      listTasks.forEach(task => {
-        if (!nextSprintBacklog.some(t => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
-          nextSprintBacklog.push({
-            ...task,
-            status: (task.status === 'Done' || task.status === 'Completed') ? 'Done' : 'To Do',
-            sprintNumber: sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}` : (task.sprintNumber || 'Sprint 1')
-          });
-        }
-      });
-      setSprintBacklogTasks(nextSprintBacklog);
-    }
-
-    let nextBoardBacklog = [...boardBacklogTasks];
-    if (boardTasks.length > 0) {
-      boardTasks.forEach(task => {
-        if (!nextBoardBacklog.some(t => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
-          nextBoardBacklog.push({
-            ...task,
-            status: (task.status === 'Done' || task.status === 'Completed') ? 'Done' : 'To Do'
-          });
-        }
-      });
-      setBoardBacklogTasks(nextBoardBacklog);
-    }
-
-    setListTasks([]);
-    setBoardTasks([]);
-
-    const updatedConfig = sprintConfig ? { ...sprintConfig, isCompleted: true } : { isCompleted: true };
-    setSprintConfig(updatedConfig);
-
-    try {
-      window.localStorage.setItem(`pmpulse_listTasks_${wsId}`, JSON.stringify([]));
-      window.localStorage.setItem(`pmpulse_boardTasks_${wsId}`, JSON.stringify([]));
-      window.localStorage.setItem(`pmpulse_sprintBacklogTasks_${wsId}`, JSON.stringify(nextSprintBacklog));
-      window.localStorage.setItem(`pmpulse_boardBacklogTasks_${wsId}`, JSON.stringify(nextBoardBacklog));
-      window.localStorage.setItem(`pmpulse_sprintConfig_${wsId}`, JSON.stringify(updatedConfig));
-    } catch (e) {
-      console.error("Failed to auto-complete expired sprint:", e);
-    }
+    completeSprintAndArchiveToBacklogs({ skipConfirm: true });
   };
 
   useEffect(() => {
@@ -1918,75 +1876,141 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     setDragInfo(null);
   };
 
-  const handleCompleteListSprint = () => {
-    if (!window.confirm("Are you sure you want to complete this list sprint? Active list tasks will be moved to the backlog list.")) return;
-    const wsId = selectedWorkspace?.id;
-    if (!wsId) return;
-
-    // Move all tasks from active listTasks to sprintBacklogTasks (List Backlog)
-    let nextSprintBacklog = [...sprintBacklogTasks];
-    if (listTasks.length > 0) {
-      listTasks.forEach(task => {
-        if (!nextSprintBacklog.some(t => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
-          nextSprintBacklog.push({
-            ...task,
-            status: (task.status === 'Done' || task.status === 'Completed') ? 'Done' : 'To Do',
-            sprintNumber: sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}` : (task.sprintNumber || 'Sprint 1')
-          });
-        }
-      });
-      setSprintBacklogTasks(nextSprintBacklog);
-    }
-
-    // Clear Active Sprint List table
-    setListTasks([]);
-
-    const updatedConfig = sprintConfig ? { ...sprintConfig, isCompleted: true } : { isCompleted: true };
-    setSprintConfig(updatedConfig);
-
-    // Persist only list-related collections to project-scoped localStorage
-    try {
-      window.localStorage.setItem(`pmpulse_listTasks_${wsId}`, JSON.stringify([]));
-      window.localStorage.setItem(`pmpulse_sprintBacklogTasks_${wsId}`, JSON.stringify(nextSprintBacklog));
-      window.localStorage.setItem(`pmpulse_sprintConfig_${wsId}`, JSON.stringify(updatedConfig));
-    } catch (e) {
-      console.error("Failed to persist completed list sprint", e);
-    }
+  const isTaskMarkedDone = (task) => {
+    const norm = String(task?.status || task?.['Status'] || '').trim().toLowerCase();
+    return norm === 'done' || norm === 'completed' || norm === 'complete';
   };
 
-  const handleCompleteSprint = () => {
-    if (!window.confirm("Are you sure you want to complete this board sprint? Active board tasks will be moved to the backlog board.")) return;
+  const completeSprintAndArchiveToBacklogs = ({ skipConfirm = false } = {}) => {
+    if (
+      !skipConfirm &&
+      !window.confirm(
+        'Are you sure you want to complete the active sprint? Active tasks from both List and Board views will move to their respective backlogs, while tasks marked Done will be cleared from the active sprint and preserved in Overall Tasks.'
+      )
+    ) {
+      return;
+    }
+
     const wsId = selectedWorkspace?.id;
     if (!wsId) return;
 
-    // Move all tasks from active boardTasks to boardBacklogTasks (Board Backlog)
-    let nextBoardBacklog = [...boardBacklogTasks];
-    if (boardTasks.length > 0) {
-      boardTasks.forEach(task => {
-        if (!nextBoardBacklog.some(t => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
-          nextBoardBacklog.push({
-            ...task,
-            status: (task.status === 'Done' || task.status === 'Completed') ? 'Done' : 'To Do'
+    const normalizeTitleLocal = (str) =>
+      !str
+        ? ''
+        : String(str)
+            .trim()
+            .replace(/[\u2010-\u2015]/g, '-')
+            .replace(/[\u2018\u2019]/g, "'")
+            .replace(/[\u201C\u201D]/g, '"')
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+
+    // 1. Sync any completed ("Done") tasks from active List & Board into Overall Tasks (workspaceTasks)
+    //    so completed records stay permanently in Overall Tasks with their "Done" status.
+    const completedActiveTasks = [...listTasks, ...boardTasks].filter(isTaskMarkedDone);
+    if (completedActiveTasks.length > 0) {
+      const nextWorkspaceTasks = [...workspaceTasks];
+      completedActiveTasks.forEach((doneTask) => {
+        const doneTitle = normalizeTitleLocal(
+          doneTask.task || doneTask.title || doneTask.taskName || doneTask.description || doneTask['Issue / Task / Enhancement'] || ''
+        );
+        const matchIdx = nextWorkspaceTasks.findIndex(
+          (wt) =>
+            (doneTask.id && wt.id && String(wt.id) === String(doneTask.id)) ||
+            (doneTask.key && wt.key && wt.key === doneTask.key) ||
+            (doneTitle && normalizeTitleLocal(wt['Issue / Task / Enhancement'] || wt.title || wt.description || '') === doneTitle)
+        );
+        if (matchIdx >= 0) {
+          nextWorkspaceTasks[matchIdx] = {
+            ...nextWorkspaceTasks[matchIdx],
+            status: 'Done',
+            Status: 'Done',
+            assignee: doneTask.assignee || nextWorkspaceTasks[matchIdx].assignee,
+            Responsible: doneTask.assignee || nextWorkspaceTasks[matchIdx]['Responsible'],
+            dueDate: doneTask.dueDate || nextWorkspaceTasks[matchIdx].dueDate,
+            Completed: doneTask.dueDate || nextWorkspaceTasks[matchIdx]['Completed'],
+            priority: doneTask.priority || nextWorkspaceTasks[matchIdx].priority,
+            Priority: doneTask.priority || nextWorkspaceTasks[matchIdx]['Priority'],
+          };
+        } else {
+          const titleLabel =
+            doneTask['Issue / Task / Enhancement'] || doneTask.task || doneTask.title || doneTask.taskName || doneTask.description || 'Untitled Task';
+          nextWorkspaceTasks.push({
+            ...doneTask,
+            'Issue / Task / Enhancement': titleLabel,
+            Status: 'Done',
+            status: 'Done',
+            Responsible: doneTask.assignee || 'Unassigned',
+            assignee: doneTask.assignee || 'Unassigned',
+            Completed: doneTask.dueDate || '—',
+            dueDate: doneTask.dueDate || '',
+            Priority: doneTask.priority || 'Medium',
+            priority: doneTask.priority || 'Medium',
+            'Added ': doneTask.addedOn || new Date().toLocaleDateString('en-GB'),
           });
         }
       });
-      setBoardBacklogTasks(nextBoardBacklog);
+      setWorkspaceTasks(nextWorkspaceTasks);
+      try {
+        window.localStorage.setItem(`pmpulse_workspaceTasks_${wsId}`, JSON.stringify(nextWorkspaceTasks));
+      } catch (e) {}
+      window.dispatchEvent(new Event('pmpulse_workspaceTasks_updated'));
     }
 
-    // Clear Active Sprint Board
+    // 2. Move only non-Done active List tasks into List Backlog (sprintBacklogTasks)
+    const nextSprintBacklog = [...sprintBacklogTasks];
+    listTasks
+      .filter((task) => !isTaskMarkedDone(task))
+      .forEach((task) => {
+        if (!nextSprintBacklog.some((t) => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
+          nextSprintBacklog.push({
+            ...task,
+            status: 'To Do',
+            sprintNumber: sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}` : task.sprintNumber || 'Sprint 1',
+          });
+        }
+      });
+    setSprintBacklogTasks(nextSprintBacklog);
+
+    // 3. Move only non-Done active Board tasks into Board Backlog (boardBacklogTasks)
+    const nextBoardBacklog = [...boardBacklogTasks];
+    boardTasks
+      .filter((task) => !isTaskMarkedDone(task))
+      .forEach((task) => {
+        if (!nextBoardBacklog.some((t) => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
+          nextBoardBacklog.push({
+            ...task,
+            status: 'To Do',
+          });
+        }
+      });
+    setBoardBacklogTasks(nextBoardBacklog);
+
+    // 4. Clear Active Sprint tasks from BOTH List and Board views simultaneously
+    setListTasks([]);
     setBoardTasks([]);
 
     const updatedConfig = sprintConfig ? { ...sprintConfig, isCompleted: true } : { isCompleted: true };
     setSprintConfig(updatedConfig);
 
-    // Persist only board-related collections to project-scoped localStorage
+    // 5. Persist synchronized sprint state across List, Board, and Backlogs
     try {
+      window.localStorage.setItem(`pmpulse_listTasks_${wsId}`, JSON.stringify([]));
       window.localStorage.setItem(`pmpulse_boardTasks_${wsId}`, JSON.stringify([]));
+      window.localStorage.setItem(`pmpulse_sprintBacklogTasks_${wsId}`, JSON.stringify(nextSprintBacklog));
       window.localStorage.setItem(`pmpulse_boardBacklogTasks_${wsId}`, JSON.stringify(nextBoardBacklog));
       window.localStorage.setItem(`pmpulse_sprintConfig_${wsId}`, JSON.stringify(updatedConfig));
     } catch (e) {
-      console.error("Failed to persist completed board sprint", e);
+      console.error('Failed to persist completed active sprint', e);
     }
+
+    window.dispatchEvent(new Event('pmpulse_listTasks_updated'));
+    window.dispatchEvent(new Event('pmpulse_boardTasks_updated'));
+    window.dispatchEvent(new Event('pmpulse_boardBacklogTasks_updated'));
+  };
+
+  const handleCompleteActiveSprint = () => {
+    completeSprintAndArchiveToBacklogs({ skipConfirm: false });
   };
 
   const kpiData = useMemo(() => {
@@ -2731,6 +2755,28 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
             </button>
           </div>
 
+          {/* Shared Active Sprint Banner across List & Board views */}
+          {(activeView === 'list' || activeView === 'board') && (
+            <div className="w-full max-w-full box-border flex flex-col md:flex-row md:items-center justify-between px-5 py-3 mb-6 bg-slate-100 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-lg shadow-sm">
+              <div>
+                <h2 className="text-md font-semibold text-slate-900 dark:text-white">Active Sprint</h2>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}${sprintConfig.isCompleted ? ' (Completed)' : ''}` : '07 Sept 2026 — 14 Sept 2026'}
+                </span>
+              </div>
+
+              <div className="mt-3 md:mt-0">
+                <button
+                  type="button"
+                  onClick={handleCompleteActiveSprint}
+                  className="text-sm bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium px-4 py-1.5 rounded-md shadow-sm transition-colors cursor-pointer"
+                >
+                  Complete Active Sprint
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* The 'OverallTasks' Render Block */}
           {activeView === 'overall' && (
             <div className="space-y-6">
@@ -3064,8 +3110,16 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             return (
                               <tr 
                                 key={task.id || idx} 
-                                onClick={() => { if (isMultiSelectMode) { setSelectedTasks(prev => prev.some(t => t === task) ? prev.filter(t => t !== task) : [...prev, task]); } else { setActionModalTasks([task]); } }}
-                                className={`border-b border-slate-200 dark:border-slate-800 cursor-pointer transition-colors ${getPrioritySurfaceClasses(displayPriority, displayDueDate, displayStatus, 'row', selectedTasks.some(t => t === task))}`}
+                                onClick={() => {
+                                  if (isMultiSelectMode) {
+                                    setSelectedTasks(prev => prev.some(t => t === task) ? prev.filter(t => t !== task) : [...prev, task]);
+                                  } else if (['done', 'completed', 'complete'].includes(String(displayStatus || '').trim().toLowerCase())) {
+                                    setCompletedTaskConfirmTarget({ task, displayStatus });
+                                  } else {
+                                    setActionModalTasks([task]);
+                                  }
+                                }}
+                                className={`border-b border-slate-200 dark:border-slate-800 cursor-pointer transition-colors ${getPrioritySurfaceClasses(displayPriority, displayDueDate, displayStatus, 'row', selectedTasks.some(t => t === task), { highlightDone: true })}`}
                               >
                                 <td className="px-4 py-3 text-slate-900 dark:text-white">{task['Issue / Task / Enhancement'] || 'Untitled Task'}</td>
                                 <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{displayStatus}</td>
@@ -3103,22 +3157,6 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           {/* The 'List' Render Block */}
           {activeView === 'list' && (
             <>
-              {/* Active Sprint Header (List View) */}
-              <div className="w-full max-w-full box-border flex flex-col md:flex-row md:items-center justify-between px-5 py-3 mb-6 bg-slate-100 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-lg shadow-sm">
-                <div>
-                  <h2 className="text-md font-semibold text-slate-900 dark:text-white">Active Sprint</h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">{sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}${sprintConfig.isCompleted ? ' (Completed)' : ''}` : '07 Sept 2026 — 14 Sept 2026'}</span>
-                </div>
-                
-                <div className="mt-3 md:mt-0">
-                  <button 
-                    onClick={handleCompleteListSprint}
-                    className="text-sm bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium px-4 py-1.5 rounded-md shadow-sm transition-colors"
-                  >
-                    Complete Sprint
-                  </button>
-                </div>
-              </div>
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm flex flex-col min-h-[400px]">
               <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                   <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Active tasks</h2>
@@ -3450,23 +3488,6 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           {/* The 'Board' Render Block */}
           {activeView === 'board' && (
             <>
-              {/* Active Sprint Header */}
-              <div className="w-full max-w-full box-border flex flex-col md:flex-row md:items-center justify-between px-5 py-3 mb-4 bg-slate-100 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-lg shadow-sm">
-                <div>
-                  <h2 className="text-md font-semibold text-slate-900 dark:text-white">Active Sprint</h2>
-                  <span className="text-xs text-slate-500 dark:text-slate-400">{sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}${sprintConfig.isCompleted ? ' (Completed)' : ''}` : '07 Sept 2026 — 14 Sept 2026'}</span>
-                </div>
-                
-                <div className="mt-3 md:mt-0">
-                  <button 
-                    onClick={handleCompleteSprint}
-                    className="text-sm bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium px-4 py-1.5 rounded-md shadow-sm transition-colors"
-                  >
-                    Complete Sprint
-                  </button>
-                </div>
-              </div>
-
               {/* Filter just below the Active Sprint div in the board view */}
               <div className="flex items-center justify-start mb-4">
                 <div className="relative">
@@ -4075,6 +4096,73 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
             </div>
           </div>
         </div>
+      )}
+
+      {completedTaskConfirmTarget && typeof document !== 'undefined' && createPortal(
+        <div
+          className="fixed inset-0 w-screen h-screen z-[9999] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 animate-fade-in"
+          onClick={(e) => e.target === e.currentTarget && setCompletedTaskConfirmTarget(null)}
+        >
+          <div className="w-full max-w-md p-6 bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 relative animate-scale-up">
+            <div className="flex items-start justify-between gap-3 pb-3.5 mb-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                    This particular task is already completed!
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    This task is currently marked as <span className="font-semibold text-emerald-600 dark:text-emerald-400">{completedTaskConfirmTarget.displayStatus || 'Done'}</span> in Overall Project Tasks. Continuing will let you route or re-queue it into an active Sprint List or Kanban Board.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletedTaskConfirmTarget(null)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Close confirmation modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 mb-5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 mb-1">
+                Completed Task
+              </div>
+              <p className="text-xs font-medium text-slate-800 dark:text-slate-200 line-clamp-2">
+                {completedTaskConfirmTarget.task?.['Issue / Task / Enhancement'] || completedTaskConfirmTarget.task?.title || completedTaskConfirmTarget.task?.description || 'Untitled Task'}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setCompletedTaskConfirmTarget(null)}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = completedTaskConfirmTarget.task;
+                  setCompletedTaskConfirmTarget(null);
+                  if (target) {
+                    setActionModalTasks([target]);
+                  }
+                }}
+                className="btn-primary text-xs px-4 py-2 font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Continue with this task</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       {actionModalTasks && (

@@ -1,9 +1,10 @@
 import db from '../db/database.js';
 
 /**
- * Read-only Audit Log query endpoint (Superuser and PM).
+ * Read-only Audit Log query endpoint (Superuser, PM, and Contributor).
  * Superuser sees all system activity (Superuser, PMs, and Contributors).
  * PM sees activity scoped to their workspace, projects, and team Contributors.
+ * Contributor sees only their own logged actions (daily logs, blockers, tasks, docs, profile).
  * No edit or delete endpoints exist — audit_logs are strictly append-only.
  */
 export const getAuditLogs = (req, res) => {
@@ -52,6 +53,9 @@ export const getAuditLogs = (req, res) => {
         )
       )`);
       scopeParams.push(pmId, pmId, pmId, pmId);
+    } else if (req.user?.user_type !== 'superuser') {
+      scopeConditions.push('actor_id = ?');
+      scopeParams.push(Number(req.user.id));
     }
 
     const conditions = [...scopeConditions];

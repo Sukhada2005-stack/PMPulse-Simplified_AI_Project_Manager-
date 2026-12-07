@@ -178,6 +178,7 @@ const formatDetailKey = (key) => {
 export default function AuditLog() {
   const { user } = useAuth();
   const isSuperuser = user?.user_type === 'superuser';
+  const isPM = user?.user_type === 'pm';
   const [logs, setLogs] = useState([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -343,7 +344,9 @@ export default function AuditLog() {
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {isSuperuser
                 ? 'Permanent activity record tracking who did what and when across Superusers, Project Managers, projects, tasks, and Contributors'
-                : 'Permanent activity record tracking who did what and when across your projects, tasks, workforce, and Contributor daily logs'}
+                : isPM
+                  ? 'Permanent activity record tracking who did what and when across your projects, tasks, workforce, and Contributor daily logs'
+                  : 'Personal activity trail tracking your daily work logs, blocker reports, task updates, and document changes'}
             </p>
           </div>
         </div>
@@ -490,7 +493,9 @@ export default function AuditLog() {
                       {hasActiveFilters ? 'No audit entries match the active filters.' : 'No audit events recorded yet.'}
                     </p>
                     <p className="text-xs mt-1">
-                      Actions such as creating, editing, or removing PMs, changing project members, and deleting projects are logged automatically.
+                      {isSuperuser || isPM
+                        ? 'Actions such as creating, editing, or removing PMs, changing project members, and deleting projects are logged automatically.'
+                        : 'Your daily logs, blocker reports, task updates, and profile changes are recorded automatically.'}
                     </p>
                   </td>
                 </tr>

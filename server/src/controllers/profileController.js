@@ -3,6 +3,7 @@ import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js'
 
 export const getMyProfile = (req, res) => {
     try {
+        res.setHeader('Cache-Control', 'no-store');
         const userId = req.user.id;
         let profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(userId);
 
@@ -33,14 +34,6 @@ export const getMyProfile = (req, res) => {
         let cleanResumeData = profile.resume_data;
         let cleanSkills = profile.skills || '[]';
 
-        if (req.user.user_type === 'pm' && cleanRole === 'Project Manager' && (!cleanAbout || cleanAbout.includes('eager to gain hands-on experience') || cleanAbout.includes('dedicated to architecting scalable solutions'))) {
-            cleanRole = '';
-            needClean = true;
-        }
-        if (cleanExp === '10+ years') {
-            cleanExp = '';
-            needClean = true;
-        }
         if (cleanAbout && (cleanAbout.includes('eager to gain hands-on experience in the tech industry') || cleanAbout.includes('dedicated to architecting scalable solutions'))) {
             cleanAbout = '';
             needClean = true;
@@ -142,8 +135,8 @@ export const updateMyProfile = (req, res) => {
                     updated_at = CURRENT_TIMESTAMP
                 WHERE user_id = ?
             `).run(
-                full_name !== undefined ? full_name : existing.full_name,
-                role_title !== undefined ? role_title : existing.role_title,
+                full_name !== undefined ? String(full_name).trim() : existing.full_name,
+                role_title !== undefined ? String(role_title).trim() : existing.role_title,
                 experience !== undefined ? experience : existing.experience,
                 about !== undefined ? about : existing.about,
                 resume_name !== undefined ? resume_name : existing.resume_name,
@@ -234,5 +227,106 @@ export const downloadMyResume = (req, res) => {
     } catch (err) {
         console.error('Error downloading resume:', err);
         res.status(500).json({ error: 'Failed to download resume' });
+    }
+};
+
+export const getUserProfileById = (req, res) => {
+    try {
+        res.setHeader('Cache-Control', 'no-store');
+        const targetUserId = Number(req.params.userId);
+        if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+            return res.status(400).json({ error: 'Invalid user ID' });
+        }
+
+        const targetUser = db.prepare(`
+            SELECT id, full_name, email, gmail_id, role_title, employment_type, user_type, status, avatar_url, manager_id
+            FROM users
+            WHERE id = ?
+        `).get(targetUserId);
+
+        if (!targetUser) {
+            return res.status(404).json({ error: 'User not found' });
+        }
+
+        const requester = req.user;
+        if (requester.user_type === 'superuser') {
+            // Superuser records in Organization Workforce must not open a read-only profile pop-up
+            if (targetUser.user_type === 'superuser') {
+                return res.status(403).json({
+                    error: 'Profile pop-up is disabled for superuser records.'
+                });
+            }
+        } else if (requester.user_type === 'pm') {
+            // Strictly prevent PMs from viewing other PMs, superusers, or contributors outside their workforce
+            if (targetUser.user_type !== 'employee') {
+                return res.status(403).json({
+                    error: 'Access denied. Project managers can only view contributor profiles.'
+                });
+            }
+            const inWorkforce =
+                targetUser.manager_id === requester.id ||
+                Boolean(db.prepare('SELECT 1 FROM pm_workforce WHERE manager_id = ? AND user_id = ?').get(requester.id, targetUserId)) ||
+                Boolean(db.prepare(`
+                    SELECT 1 FROM project_members pm
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE pm.user_id = ? AND p.manager_id = ?
+                `).get(targetUserId, requester.id));
+
+            if (!inWorkforce) {
+                return res.status(403).json({
+                    error: 'Access denied. Contributor is not in your workforce directory.'
+                });
+            }
+        } else if (requester.id !== targetUserId) {
+            return res.status(403).json({ error: 'Access denied.' });
+        }
+
+        const profile = db.prepare('SELECT * FROM user_profiles WHERE user_id = ?').get(targetUserId);
+
+        let parsedSkills = [];
+        const rawSkills = profile?.skills || '[]';
+        if (rawSkills) {
+            try {
+                const decoded = JSON.parse(rawSkills);
+                parsedSkills = Array.isArray(decoded) ? decoded : [];
+            } catch {
+                parsedSkills = String(rawSkills).split(',').map(s => s.trim()).filter(Boolean);
+            }
+        }
+
+        const effectiveAvatar =
+            profile && profile.avatar_url !== undefined
+                ? (profile.avatar_url || targetUser.avatar_url || null)
+                : (targetUser.avatar_url || null);
+
+        res.json({
+            user: {
+                id: targetUser.id,
+                full_name: (profile?.full_name && profile.full_name.trim()) || targetUser.full_name,
+                email: targetUser.email,
+                gmail_id: targetUser.gmail_id,
+                role_title: (profile?.role_title && profile.role_title.trim()) || targetUser.role_title,
+                employment_type: targetUser.employment_type,
+                user_type: targetUser.user_type,
+                status: targetUser.status || 'active',
+                avatar_url: effectiveAvatar,
+            },
+            profile: {
+                user_id: targetUser.id,
+                full_name: (profile?.full_name && profile.full_name.trim()) || targetUser.full_name || '',
+                role_title: (profile?.role_title && profile.role_title.trim()) || targetUser.role_title || '',
+                experience: profile?.experience || '',
+                about: profile?.about || '',
+                resume_name: profile?.resume_data ? (profile.resume_name || null) : null,
+                resume_data: profile?.resume_data || null,
+                resume_type: profile?.resume_type || null,
+                resume_size: profile?.resume_size || null,
+                skills: parsedSkills,
+                avatar_url: effectiveAvatar,
+            }
+        });
+    } catch (err) {
+        console.error('Error fetching user profile by ID:', err);
+        res.status(500).json({ error: 'Failed to fetch user profile' });
     }
 };

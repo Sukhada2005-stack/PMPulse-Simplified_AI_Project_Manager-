@@ -187,6 +187,10 @@ export function getProjectPriorityCategory(priority) {
 
 export default function OtherWorkspaces({ onNavigateTab }) {
   const { user } = useAuth();
+  const isContributor = user?.user_type !== 'pm' && user?.user_type !== 'superuser';
+  const workspaceTargetTab = isContributor ? 'employee_dash' : 'dashboard';
+  const dailyLogsTargetTab = isContributor ? 'employee_daily_logs' : 'pm_daily_logs';
+  const viewModeStorageKey = isContributor ? 'pmpulse_employee_projects_view_mode' : 'pmpulse_projects_view_mode';
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       const parsed = getStoredUser() || user || null;
@@ -277,7 +281,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
   // View Mode: Grid (Cards) vs Table (Tabular Display)
   const [viewMode, setViewMode]                               = useState(() => {
     try {
-      return localStorage.getItem('pmpulse_projects_view_mode') || 'grid';
+      return localStorage.getItem(viewModeStorageKey) || 'grid';
     } catch {
       return 'grid';
     }
@@ -1001,10 +1005,10 @@ export default function OtherWorkspaces({ onNavigateTab }) {
       <div className="flex flex-col md:flex-row md:items-center justify-between bg-transparent">
         <div>
           <h1 className="text-3xl font-bold text-slate-900 dark:text-white mb-2 tracking-tight">
-            Welcome, {currentUser?.fullName || currentUser?.name || currentUser?.full_name || user?.full_name || 'Project Manager'}
+            Welcome, {currentUser?.fullName || currentUser?.name || currentUser?.full_name || user?.full_name || (isContributor ? 'Contributor' : 'Project Manager')}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 font-medium">
-            Project Manager • Workspace Overview & Analytics
+            {isContributor ? 'Contributor' : 'Project Manager'} • Workspace Overview & Analytics
           </p>
         </div>
         <div className="mt-4 md:mt-0 flex items-center gap-3">
@@ -1224,7 +1228,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                 const nextMode = viewMode === 'grid' ? 'table' : 'grid';
                 setViewMode(nextMode);
                 try {
-                  localStorage.setItem('pmpulse_projects_view_mode', nextMode);
+                  localStorage.setItem(viewModeStorageKey, nextMode);
                 } catch (e) {
                   console.error(e);
                 }
@@ -1240,14 +1244,16 @@ export default function OtherWorkspaces({ onNavigateTab }) {
               <span>Toggle View</span>
             </button>
 
-            {/* + New Project */}
-            <button
-              onClick={() => setShowNewProjectModal(true)}
-              className="btn-primary font-semibold px-4 py-2 rounded-md flex items-center gap-2 whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>New Project</span>
-            </button>
+            {/* + New Project (PM only) */}
+            {!isContributor && (
+              <button
+                onClick={() => setShowNewProjectModal(true)}
+                className="btn-primary font-semibold px-4 py-2 rounded-md flex items-center gap-2 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                <span>New Project</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1262,15 +1268,17 @@ export default function OtherWorkspaces({ onNavigateTab }) {
             <FolderGit2 className="w-12 h-12 text-gray-500" />
             <div>
               <h3 className="text-xl font-bold" style={{ color: 'var(--color-text-1)' }}>
-                {searchQuery || activePanelFilterCount > 0 ? 'No Results Found' : 'No Workspaces Yet'}
+                {searchQuery || activePanelFilterCount > 0 ? 'No Results Found' : (isContributor ? 'No Assigned Workspaces Yet' : 'No Workspaces Yet')}
               </h3>
               <p className="text-sm mt-2 max-w-sm mx-auto" style={{ color: 'var(--color-text-3)' }}>
                 {searchQuery || activePanelFilterCount > 0
                   ? 'No project containers matched your search or filter criteria.'
-                  : 'Your workspace is completely clean. No active projects are provisioned yet. Start by creating your first project container to begin tracking deliverables.'}
+                  : (isContributor
+                    ? 'You have not been added to any project workspaces yet. Once your Project Manager assigns you to a project, it will appear here.'
+                    : 'Your workspace is completely clean. No active projects are provisioned yet. Start by creating your first project container to begin tracking deliverables.')}
               </p>
             </div>
-            {!searchQuery && activePanelFilterCount === 0 && (
+            {!isContributor && !searchQuery && activePanelFilterCount === 0 && (
               <button
                 onClick={() => setShowNewProjectModal(true)}
                 className="btn-primary mt-4"
@@ -1395,7 +1403,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                                 onClick={() => {
                                   setOpenKebabProjectId(null);
                                   if (onNavigateTab) {
-                                    onNavigateTab('pm_daily_logs', proj.id);
+                                    onNavigateTab(dailyLogsTargetTab, proj.id);
                                   }
                                 }}
                                 className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
@@ -1410,7 +1418,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                                 onClick={() => {
                                   setOpenKebabProjectId(null);
                                   if (onNavigateTab) {
-                                    onNavigateTab('dashboard', proj.id, 'workspace');
+                                    onNavigateTab(workspaceTargetTab, proj.id, 'workspace');
                                   }
                                 }}
                                 className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
@@ -1419,40 +1427,44 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                                 <span>Workspace</span>
                               </button>
 
-                              {/* 3. Edit */}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOpenKebabProjectId(null);
-                                  setEditingProject(proj);
-                                }}
-                                className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
-                              >
-                                <Edit2 className="w-3.5 h-3.5 text-slate-400" />
-                                <span>Edit</span>
-                              </button>
+                              {!isContributor && (
+                                <>
+                                  {/* 3. Edit */}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenKebabProjectId(null);
+                                      setEditingProject(proj);
+                                    }}
+                                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
+                                  >
+                                    <Edit2 className="w-3.5 h-3.5 text-slate-400" />
+                                    <span>Edit</span>
+                                  </button>
 
-                              <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-                              {/* 4. Delete */}
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  setOpenKebabProjectId(null);
-                                  if (window.confirm(`Delete "${proj.title}"? This cannot be undone.`)) {
-                                    try {
-                                      await api.projects.delete(proj.id);
-                                      fetchProjectsAndTasks();
-                                    } catch (err) {
-                                      alert(err.message || 'Failed to delete project');
-                                    }
-                                  }
-                                }}
-                                className="w-full text-left px-3 py-2 flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer font-medium"
-                              >
-                                <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
-                                <span>Delete</span>
-                              </button>
+                                  {/* 4. Delete */}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      setOpenKebabProjectId(null);
+                                      if (window.confirm(`Delete "${proj.title}"? This cannot be undone.`)) {
+                                        try {
+                                          await api.projects.delete(proj.id);
+                                          fetchProjectsAndTasks();
+                                        } catch (err) {
+                                          alert(err.message || 'Failed to delete project');
+                                        }
+                                      }
+                                    }}
+                                    className="w-full text-left px-3 py-2 flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer font-medium"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                                    <span>Delete</span>
+                                  </button>
+                                </>
+                              )}
                             </div>
                           )}
                         </div>
@@ -1544,7 +1556,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                 <div className="mt-4 pt-3 border-t border-slate-200 dark:border-white/10 flex items-center gap-2">
                   {/* 📋 Daily Logs */}
                   <button
-                    onClick={() => onNavigateTab && onNavigateTab('pm_daily_logs', proj.id)}
+                    onClick={() => onNavigateTab && onNavigateTab(dailyLogsTargetTab, proj.id)}
                     className="btn-secondary flex-1 justify-center text-xs px-2.5 py-1.5 border border-slate-200 dark:border-slate-700/70 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors duration-200"
                     title="Open Daily Logs for this Project"
                   >
@@ -1554,7 +1566,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
 
                   {/* Workspace → */}
                   <button
-                    onClick={() => onNavigateTab && onNavigateTab('dashboard', proj.id, 'workspace')}
+                    onClick={() => onNavigateTab && onNavigateTab(workspaceTargetTab, proj.id, 'workspace')}
                     className="btn-primary flex-1 justify-center text-xs !px-2.5 !py-1.5"
                     title="Open Workspace for this Project"
                   >
@@ -1599,40 +1611,44 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                           <span>Chat</span>
                         </button>
 
-                        {/* 2. Edit */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenCardKebabProjectId(null);
-                            setEditingProject(proj);
-                          }}
-                          className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
-                        >
-                          <Edit2 className="w-3.5 h-3.5 text-slate-400" />
-                          <span>Edit</span>
-                        </button>
+                        {!isContributor && (
+                          <>
+                            {/* 2. Edit */}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenCardKebabProjectId(null);
+                                setEditingProject(proj);
+                              }}
+                              className="w-full text-left px-3 py-2 flex items-center gap-2 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer font-medium"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-slate-400" />
+                              <span>Edit</span>
+                            </button>
 
-                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                            <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
 
-                        {/* 3. Delete */}
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            setOpenCardKebabProjectId(null);
-                            if (window.confirm(`Delete "${proj.title}"? This cannot be undone.`)) {
-                              try {
-                                await api.projects.delete(proj.id);
-                                fetchProjectsAndTasks();
-                              } catch (err) {
-                                alert(err.message || 'Failed to delete project');
-                              }
-                            }
-                          }}
-                          className="w-full text-left px-3 py-2 flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer font-medium"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
-                          <span>Delete</span>
-                        </button>
+                            {/* 3. Delete */}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setOpenCardKebabProjectId(null);
+                                if (window.confirm(`Delete "${proj.title}"? This cannot be undone.`)) {
+                                  try {
+                                    await api.projects.delete(proj.id);
+                                    fetchProjectsAndTasks();
+                                  } catch (err) {
+                                    alert(err.message || 'Failed to delete project');
+                                  }
+                                }
+                              }}
+                              className="w-full text-left px-3 py-2 flex items-center gap-2 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer font-medium"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400" />
+                              <span>Delete</span>
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -1773,7 +1789,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                           onClick={() => {
                             setShowBlockersModal(false);
                             if (onNavigateTab) {
-                              onNavigateTab('dashboard', b.project_id, 'workspace');
+                              onNavigateTab(workspaceTargetTab, b.project_id, 'workspace');
                             }
                           }}
                           className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5"
@@ -1887,7 +1903,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                           onClick={() => {
                             setShowOverdueModal(false);
                             if (onNavigateTab) {
-                              onNavigateTab('dashboard', p.id, 'workspace');
+                              onNavigateTab(workspaceTargetTab, p.id, 'workspace');
                             }
                           }}
                           className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 font-semibold whitespace-nowrap"
@@ -2028,7 +2044,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                           onClick={() => {
                             setShowEscalatedModal(false);
                             if (onNavigateTab) {
-                              onNavigateTab('dashboard', p.id, 'workspace');
+                              onNavigateTab(workspaceTargetTab, p.id, 'workspace');
                             }
                           }}
                           className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 font-semibold whitespace-nowrap"
@@ -2309,7 +2325,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                           onClick={() => {
                             setShowPortfolioModal(false);
                             if (onNavigateTab) {
-                              onNavigateTab('dashboard', p.id, 'workspace');
+                              onNavigateTab(workspaceTargetTab, p.id, 'workspace');
                             }
                           }}
                           className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 font-semibold whitespace-nowrap"
@@ -2487,7 +2503,7 @@ export default function OtherWorkspaces({ onNavigateTab }) {
                                 e.stopPropagation();
                                 setShowUpcomingDeadlinesModal(false);
                                 if (onNavigateTab) {
-                                  onNavigateTab('dashboard', p.id, 'workspace');
+                                  onNavigateTab(workspaceTargetTab, p.id, 'workspace');
                                 }
                               }}
                               className="btn-primary text-xs py-1.5 px-3 flex items-center gap-1.5 font-semibold whitespace-nowrap"

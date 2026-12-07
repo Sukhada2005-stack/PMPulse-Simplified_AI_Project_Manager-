@@ -21,6 +21,7 @@ import WorkforceFilterPanel, {
   EMPTY_WORKFORCE_FILTERS,
   getActiveWorkforceFilterKeys,
 } from './WorkforceFilterPanel';
+import PersonalProfile from './PersonalProfile';
 
 const JOB_TYPE_SUGGESTIONS = [
   'Full Time Contributor',
@@ -136,6 +137,7 @@ export default function OrganizationWorkforce() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState(null);
+  const [viewingProfileMember, setViewingProfileMember] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
@@ -163,7 +165,7 @@ export default function OrganizationWorkforce() {
   }, []);
 
   useEffect(() => {
-    if (modalOpen) {
+    if (modalOpen || viewingProfileMember) {
       document.body.style.overflow = 'hidden';
     } else {
       document.body.style.overflow = '';
@@ -171,7 +173,7 @@ export default function OrganizationWorkforce() {
     return () => {
       document.body.style.overflow = '';
     };
-  }, [modalOpen]);
+  }, [modalOpen, viewingProfileMember]);
 
   const pmOptions = useMemo(
     () => members.filter(m => m.user_type === 'pm'),
@@ -560,6 +562,7 @@ export default function OrganizationWorkforce() {
               ) : (
                 filteredMembers.map((member) => {
                   const roleMeta = getUserRoleMeta(member.user_type);
+                  const isSuperuserRecord = String(member.user_type || '').toLowerCase() === 'superuser';
                   const dobStr = formatDateDisplay(member.dob);
                   const designationStr = getDesignationDisplay(member.role_title);
                   const salaryStr = formatSalaryDisplay(member.salary);
@@ -569,7 +572,11 @@ export default function OrganizationWorkforce() {
                   return (
                     <tr
                       key={member.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
+                      onClick={!isSuperuserRecord ? () => setViewingProfileMember(member) : undefined}
+                      title={!isSuperuserRecord ? `Click to view profile for ${member.full_name}` : undefined}
+                      className={`hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors ${
+                        !isSuperuserRecord ? 'cursor-pointer' : ''
+                      }`}
                     >
                       {/* Name (No inline role pill — role belongs in dedicated User Role column) */}
                       <td className="px-2.5 py-2.5 align-middle">
@@ -671,10 +678,16 @@ export default function OrganizationWorkforce() {
                       </td>
 
                       {/* Action */}
-                      <td className="px-2 py-2.5 align-middle text-right">
+                      <td
+                        className="px-2 py-2.5 align-middle text-right"
+                        onClick={(e) => e.stopPropagation()}
+                      >
                         <button
                           type="button"
-                          onClick={() => openEditModal(member)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditModal(member);
+                          }}
                           className="p-1.5 rounded-lg text-slate-500 hover:text-[var(--accent-gold)] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                           title={`Edit details for ${member.full_name}`}
                           aria-label={`Edit ${member.full_name}`}
@@ -958,6 +971,48 @@ export default function OrganizationWorkforce() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Read-Only Personal Profile Pop-up Modal */}
+      {viewingProfileMember && createPortal(
+        <div
+          className="fixed inset-0 w-screen h-screen z-[9990] flex items-center justify-center p-4 sm:p-6 bg-black/70 backdrop-blur-sm animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingProfileMember(null);
+          }}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl shadow-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800"
+            style={{ background: 'var(--color-bg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PersonalProfile
+              key={viewingProfileMember.id}
+              user={viewingProfileMember}
+              targetUserId={viewingProfileMember.id}
+              readOnly={true}
+              isModal={true}
+              onClose={() => setViewingProfileMember(null)}
+              onBack={() => setViewingProfileMember(null)}
+              onProfileLoaded={(freshUser) => {
+                if (!freshUser?.id) return;
+                setMembers(prev => prev.map(m => (
+                  m.id === freshUser.id
+                    ? {
+                        ...m,
+                        full_name: freshUser.full_name ?? m.full_name,
+                        role_title: freshUser.role_title ?? m.role_title,
+                        avatar_url: freshUser.avatar_url !== undefined ? freshUser.avatar_url : m.avatar_url,
+                        status: freshUser.status ?? m.status,
+                        employment_type: freshUser.employment_type ?? m.employment_type,
+                      }
+                    : m
+                )));
+              }}
+            />
           </div>
         </div>,
         document.body

@@ -42,6 +42,14 @@ const VALID_PM_TABS = new Set([
   'personal_profile',
 ]);
 
+const VALID_EMPLOYEE_TABS = new Set([
+  'employee_overview',
+  'employee_dash',
+  'employee_daily_logs',
+  'audit_log',
+  'personal_profile',
+]);
+
 const PROJECT_SCOPED_TABS = new Set([
   'dashboard',
   'calendar_matrix',
@@ -76,7 +84,7 @@ function MainApp() {
       if (u) {
         if (u?.user_type === 'pm') return 'other_workspaces';
         if (u?.user_type === 'superuser') return 'superuser_hub';
-        return 'employee_dash';
+        return 'employee_overview';
       }
       return 'other_workspaces';
     } catch {
@@ -173,7 +181,7 @@ function MainApp() {
   }, [user?.id, sessionExpired]);
 
   useEffect(() => {
-    if (activeTab !== 'employee_dash' && activeTab !== 'employee_daily_logs' && activeTab !== 'pm_daily_logs') return;
+    if (activeTab !== 'employee_daily_logs' && activeTab !== 'pm_daily_logs') return;
     const handleKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === 'k') {
         e.preventDefault();
@@ -207,15 +215,17 @@ function MainApp() {
         setWorkforceViewState({ search: '', activeKpiFilter: 'all', tablePage: 1 });
         if (isPM) {
           setActiveTab('other_workspaces');
+        } else if (user.user_type !== 'superuser') {
+          setActiveTab('employee_overview');
         }
       }
       prevUserRef.current = user.id;
 
-      if (isPM && (!VALID_PM_TABS.has(activeTab) || activeTab === 'employee_dash')) {
+      if (isPM && (!VALID_PM_TABS.has(activeTab) || activeTab === 'employee_dash' || activeTab === 'employee_overview')) {
         setActiveTab('other_workspaces');
       }
-      if (!isPM && user.user_type !== 'superuser' && activeTab !== 'employee_dash' && activeTab !== 'employee_daily_logs' && activeTab !== 'personal_profile') {
-        setActiveTab('employee_dash');
+      if (!isPM && user.user_type !== 'superuser' && !VALID_EMPLOYEE_TABS.has(activeTab)) {
+        setActiveTab('employee_overview');
       }
       if (user.user_type === 'superuser' && !VALID_SUPERUSER_TABS.has(activeTab)) {
         setActiveTab('superuser_hub');
@@ -361,6 +371,7 @@ function MainApp() {
     workforce:       'Workforce Directory',
     employee_360:    'Employee 360° Analytics',
     ai_summary:      'AI Executive Summary Hub',
+    employee_overview: 'Dashboard',
     employee_dash:   'My Tasks & Daily Log',
     employee_daily_logs: 'Daily Logs',
     personal_profile: 'Personal Profile',
@@ -432,9 +443,8 @@ function MainApp() {
             </div>
           </div>
 
-          {/* Center: Search Bar */}
-          {/* Center: Search Bar (Only shown on employee specific dashboard & Daily Logs; removed from project dashboard) */}
-          {(activeTab === 'employee_dash' || activeTab === 'employee_daily_logs') ? (
+          {/* Center: Search Bar (Only shown on Daily Logs; hidden in contributor workspace navbar) */}
+          {activeTab === 'employee_daily_logs' ? (
             <div className="flex items-center gap-2 flex-1 max-w-2xl mx-4 min-w-0 hidden md:flex relative">
               <div className="relative w-full min-w-0">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 pointer-events-none" />
@@ -701,8 +711,12 @@ function MainApp() {
             {/* Employee View */}
             {!isPM && user?.user_type !== 'superuser' && activeTab !== 'personal_profile' && (
               <>
+                {activeTab === 'employee_overview' && (
+                  <OtherWorkspaces onNavigateTab={handleNavigateTab} />
+                )}
                 {activeTab === 'employee_dash' && <EmployeeDashboard selectedWorkspace={selectedWorkspace} />}
                 {activeTab === 'employee_daily_logs' && <EmployeeDailyLogs selectedWorkspace={selectedWorkspace} />}
+                {activeTab === 'audit_log' && <AuditLog />}
               </>
             )}
           </Suspense>

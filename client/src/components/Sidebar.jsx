@@ -4,7 +4,6 @@ import {
   Users,
   BarChart3,
   Sparkles,
-  Briefcase,
   ShieldCheck,
   User,
   LogOut,
@@ -34,8 +33,9 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
     { id: 'audit_log',        label: 'Audit Logs',              icon: ScrollText },
   ];
   const empNavItems = [
-    { id: 'employee_dash',       label: 'My Tasks & Daily Log', icon: Briefcase },
-    { id: 'employee_daily_logs', label: 'Daily Logs',           icon: FileText },
+    { id: 'employee_overview',   label: 'Dashboard',  icon: FolderKanban },
+    { id: 'employee_daily_logs', label: 'Daily Logs', icon: FileText },
+    { id: 'audit_log',           label: 'Audit Logs', icon: ScrollText },
   ];
   const navItems = isSuperuser ? superuserNavItems : (isPM ? pmNavItems : empNavItems);
 

@@ -553,9 +553,12 @@ export const getActiveBlockers = (req, res) => {
             WHERE dl.has_worked = 0
         `;
         const params = [];
-        if (req.user.user_type !== 'superuser') {
+        if (req.user.user_type === 'pm') {
             query += ` AND (p.manager_id = ? OR dl.manager_id = ? OR u.manager_id = ?)`;
             params.push(pmId, pmId, pmId);
+        } else if (req.user.user_type !== 'superuser') {
+            query += ` AND p.id IN (SELECT project_id FROM project_members WHERE user_id = ?)`;
+            params.push(pmId);
         }
         query += ` ORDER BY dl.created_at DESC, dl.log_date DESC`;
 

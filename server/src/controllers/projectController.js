@@ -705,19 +705,31 @@ export const getProjectTasks = (req, res) => {
     }
 };
 
-// Get all tasks across all projects managed by current PM
+// Get all tasks across all projects accessible to current user (PM's projects or Contributor's assigned projects)
 export const getAllProjectsTasks = (req, res) => {
     try {
-        const pmId = req.user.id;
-        const tasks = db.prepare(`
-            SELECT t.*, u.full_name as assignee, p.title as project_title, p.status as project_status
-            FROM tasks t
-            JOIN projects p ON t.project_id = p.id
-            LEFT JOIN task_assignees ta ON t.id = ta.task_id
-            LEFT JOIN users u ON ta.user_id = u.id
-            WHERE p.manager_id = ? AND (p.status IS NULL OR p.status != 'archived')
-            ORDER BY t.created_at DESC
-        `).all(pmId);
+        const userId = req.user.id;
+        const isContributor = req.user.user_type !== 'pm' && req.user.user_type !== 'superuser';
+        const tasks = isContributor
+            ? db.prepare(`
+                SELECT t.*, u.full_name as assignee, p.title as project_title, p.status as project_status
+                FROM tasks t
+                JOIN projects p ON t.project_id = p.id
+                JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+                LEFT JOIN task_assignees ta ON t.id = ta.task_id
+                LEFT JOIN users u ON ta.user_id = u.id
+                WHERE (p.status IS NULL OR p.status != 'archived')
+                ORDER BY t.created_at DESC
+            `).all(userId)
+            : db.prepare(`
+                SELECT t.*, u.full_name as assignee, p.title as project_title, p.status as project_status
+                FROM tasks t
+                JOIN projects p ON t.project_id = p.id
+                LEFT JOIN task_assignees ta ON t.id = ta.task_id
+                LEFT JOIN users u ON ta.user_id = u.id
+                WHERE p.manager_id = ? AND (p.status IS NULL OR p.status != 'archived')
+                ORDER BY t.created_at DESC
+            `).all(userId);
 
         // Deduplicate tasks that have multiple assignees
         const taskMap = new Map();

@@ -9,7 +9,7 @@ import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce, ge
 import { getAuditLogs } from '../controllers/auditLogController.js';
 import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '../controllers/copilotController.js';
 import { generateExecutiveReport } from '../controllers/reportController.js';
-import { getMyProfile, updateMyProfile, downloadMyResume } from '../controllers/profileController.js';
+import { getMyProfile, updateMyProfile, downloadMyResume, getUserProfileById } from '../controllers/profileController.js';
 import { authenticateToken, requirePM, requireSuperuser } from '../middleware/auth.js';
 import multer from 'multer';
 
@@ -29,6 +29,7 @@ router.get('/auth/users', listAllUsers);
 router.get('/profile/me', authenticateToken, getMyProfile);
 router.put('/profile/me', authenticateToken, updateMyProfile);
 router.get('/profile/resume/download', authenticateToken, downloadMyResume);
+router.get('/profile/:userId', authenticateToken, getUserProfileById);
 
 // --- Employee Management & 360° Analytics ---
 router.post('/employees', authenticateToken, requirePM, createEmployee);
@@ -52,12 +53,12 @@ router.delete('/pms/:id', authenticateToken, requireSuperuser, deletePM);
 router.get('/organization-workforce', authenticateToken, requireSuperuser, getOrganizationWorkforce);
 router.post('/organization-workforce', authenticateToken, requireSuperuser, createOrganizationEmployee);
 router.put('/organization-workforce/:id', authenticateToken, requireSuperuser, updateOrganizationEmployee);
-router.get('/audit-logs', authenticateToken, requirePM, getAuditLogs);
+router.get('/audit-logs', authenticateToken, getAuditLogs);
 
 // --- Project Operations ---
 router.post('/projects', authenticateToken, requirePM, createProject);
 router.get('/projects', authenticateToken, getProjects);
-router.get('/projects/all/tasks', authenticateToken, requirePM, getAllProjectsTasks);
+router.get('/projects/all/tasks', authenticateToken, getAllProjectsTasks);
 router.get('/projects/:id', authenticateToken, getProjectById);
 router.put('/projects/:id', authenticateToken, requirePM, updateProject);
 router.delete('/projects/:id', authenticateToken, requirePM, deleteProject);
@@ -90,7 +91,7 @@ router.post('/projects/:id/messages/seen', authenticateToken, markProjectMessage
 router.post('/tasks/:id/daily-log', authenticateToken, submitDailyLog);
 router.post('/daily-logs/parse-voice', authenticateToken, parseVoiceStandup);
 router.get('/daily-logs/my', authenticateToken, getMyDailyLogs);
-router.get('/daily-logs/active-blockers', authenticateToken, requirePM, getActiveBlockers);
+router.get('/daily-logs/active-blockers', authenticateToken, getActiveBlockers);
 router.get('/projects/:id/matrix', authenticateToken, requirePM, getProjectMatrix);
 router.get('/matrix/fleet', authenticateToken, requirePM, getFleetMatrix);
 

@@ -230,25 +230,48 @@ export const createEmployee = (req, res) => {
     }
 };
 
-// Retrieve workforce directory
+// Retrieve workforce directory (full directory for PM, project teammates without sensitive HR fields for Contributor)
 export const getEmployees = (req, res) => {
     try {
-        const managerId = req.user.id;
-        const employees = db.prepare(`
-            SELECT 
-                u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown, u.role_title, u.employment_type, u.salary, u.user_type, u.status, u.avatar_url, u.created_at,
-                (SELECT COUNT(*) FROM project_members pm JOIN projects p ON pm.project_id = p.id WHERE pm.user_id = u.id AND p.manager_id = ?) as project_count,
-                (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND t.manager_id = ? AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 1) as green_logs_count,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 0) as blocker_count
-            FROM users u
-            WHERE u.user_type = 'employee'
-              AND (
-                  u.manager_id = ?
-                  OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
-              )
-            ORDER BY u.full_name ASC
-        `).all(managerId, managerId, managerId, managerId, managerId, managerId);
+        const userId = req.user.id;
+        const isContributor = req.user.user_type !== 'pm' && req.user.user_type !== 'superuser';
+
+        const employees = isContributor
+            ? db.prepare(`
+                SELECT
+                    u.id, u.full_name, u.role_title, u.employment_type, u.user_type, u.status, u.avatar_url, u.created_at,
+                    (SELECT COUNT(DISTINCT pm2.project_id) FROM project_members pm2 WHERE pm2.user_id = u.id) as project_count,
+                    (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count,
+                    (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.has_worked = 1) as green_logs_count,
+                    (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.has_worked = 0) as blocker_count
+                FROM users u
+                WHERE u.user_type = 'employee'
+                  AND (
+                      u.id = ?
+                      OR EXISTS (
+                          SELECT 1
+                          FROM project_members pm_self
+                          JOIN project_members pm_peer ON pm_self.project_id = pm_peer.project_id
+                          WHERE pm_self.user_id = ? AND pm_peer.user_id = u.id
+                      )
+                  )
+                ORDER BY u.full_name ASC
+            `).all(userId, userId)
+            : db.prepare(`
+                SELECT 
+                    u.id, u.email, u.gmail_id, u.full_name, u.dob, u.hometown, u.role_title, u.employment_type, u.salary, u.user_type, u.status, u.avatar_url, u.created_at,
+                    (SELECT COUNT(*) FROM project_members pm JOIN projects p ON pm.project_id = p.id WHERE pm.user_id = u.id AND p.manager_id = ?) as project_count,
+                    (SELECT COUNT(*) FROM task_assignees ta JOIN tasks t ON ta.task_id = t.id WHERE ta.user_id = u.id AND t.manager_id = ? AND LOWER(TRIM(t.status)) NOT IN ('completed', 'done', 'archived', 'closed', 'remove')) as active_task_count,
+                    (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 1) as green_logs_count,
+                    (SELECT COUNT(*) FROM daily_logs dl WHERE dl.user_id = u.id AND dl.manager_id = ? AND dl.has_worked = 0) as blocker_count
+                FROM users u
+                WHERE u.user_type = 'employee'
+                  AND (
+                      u.manager_id = ?
+                      OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+                  )
+                ORDER BY u.full_name ASC
+            `).all(userId, userId, userId, userId, userId, userId);
 
         // Calculate consistency scores
         const enhanced = employees.map(emp => {

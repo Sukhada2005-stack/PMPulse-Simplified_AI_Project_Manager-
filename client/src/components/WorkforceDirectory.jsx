@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
+import PersonalProfile from './PersonalProfile';
 import {
   Users,
   UserPlus,
@@ -236,6 +237,7 @@ const EditContributorModal = ({ data, onClose, onSaved }) => {
 
 export default function WorkforceDirectory({ onSelectEmployee360, persistedState, onPersistState }) {
   const [employees, setEmployees] = useState([]);
+  const [pmProjectIds, setPmProjectIds] = useState(null);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState(() => persistedState?.search ?? '');
   const [activeKpiFilter, setActiveKpiFilter] = useState(() => persistedState?.activeKpiFilter ?? 'all'); // 'all' | 'multi' | 'bench'
@@ -246,6 +248,9 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
   // Edit State
   const [editingContributor, setEditingContributor] = useState(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+
+  // Read-only profile popup state
+  const [viewingProfileEmployee, setViewingProfileEmployee] = useState(null);
 
   // View Mode: Grid (Cards) vs Table (Tabular Display)
   const [viewMode, setViewMode] = useState(() => {
@@ -294,8 +299,14 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
   const fetchDirectory = async () => {
     try {
       setLoading(true);
-      const res = await api.employees.getAll();
-      setEmployees(res.employees || []);
+      const [empRes, projRes] = await Promise.all([
+        api.employees.getAll(),
+        api.projects.getAll().catch(() => null),
+      ]);
+      setEmployees(empRes.employees || []);
+      if (projRes && Array.isArray(projRes.projects)) {
+        setPmProjectIds(new Set(projRes.projects.map(p => String(p.id))));
+      }
     } catch (err) {
       console.error('Failed to fetch workforce directory:', err);
     } finally {
@@ -425,69 +436,74 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
   // 1. Total Headcount: total number of members (div cards) present in directory
   const totalHeadcount = employees.length;
 
-  // Reconcile project counts combining DB records and workspace members from localStorage
+  // Reconcile project counts combining DB records and workspace members from localStorage (strictly scoped to this PM's projects)
   const getEmployeeProjectCount = (emp) => {
     let storageCount = 0;
-    try {
-      const storageProjects = new Set();
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (key && key.startsWith('pmpulse_workspaceMembers_')) {
-          const wsId = key.replace('pmpulse_workspaceMembers_', '');
-          const raw = localStorage.getItem(key);
-          if (raw) {
-            const list = JSON.parse(raw);
-            if (Array.isArray(list)) {
-              const found = list.some(m => {
-                if (m.id && emp.id && String(m.id) === String(emp.id)) return true;
-                const mName = (m.name || m.full_name || '').trim().toLowerCase();
-                const eName = (emp.full_name || '').trim().toLowerCase();
-                if (mName && eName && mName === eName) return true;
-                const mEmail = (m.email || '').trim().toLowerCase();
-                const eEmail = (emp.email || '').trim().toLowerCase();
-                if (mEmail && eEmail && mEmail === eEmail) return true;
-                return false;
-              });
-              if (found) {
-                storageProjects.add(wsId);
+    if (pmProjectIds instanceof Set) {
+      try {
+        const storageProjects = new Set();
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('pmpulse_workspaceMembers_')) {
+            const wsId = key.replace('pmpulse_workspaceMembers_', '');
+            if (!pmProjectIds.has(String(wsId))) continue;
+            const raw = localStorage.getItem(key);
+            if (raw) {
+              const list = JSON.parse(raw);
+              if (Array.isArray(list)) {
+                const found = list.some(m => {
+                  if (m.id && emp.id && String(m.id) === String(emp.id)) return true;
+                  const mName = (m.name || m.full_name || '').trim().toLowerCase();
+                  const eName = (emp.full_name || '').trim().toLowerCase();
+                  if (mName && eName && mName === eName) return true;
+                  const mEmail = (m.email || '').trim().toLowerCase();
+                  const eEmail = (emp.email || '').trim().toLowerCase();
+                  if (mEmail && eEmail && mEmail === eEmail) return true;
+                  return false;
+                });
+                if (found) {
+                  storageProjects.add(wsId);
+                }
               }
             }
           }
         }
+        storageCount = storageProjects.size;
+      } catch (err) {
+        console.error('Error computing local workspace memberships:', err);
       }
-      storageCount = storageProjects.size;
-    } catch (err) {
-      console.error('Error computing local workspace memberships:', err);
     }
     const dbCount = Number(emp.project_count) || 0;
     return Math.max(dbCount, storageCount);
   };
 
-  // Reconcile and calculate total active tasks assigned to this employee across all projects (List & Board views)
+  // Reconcile and calculate total active tasks assigned to this employee across this PM's projects (List & Board views)
   const getEmployeeActiveTaskCount = (emp) => {
     let storageActiveCount = 0;
-    try {
-      const countedTaskKeys = new Set();
+    if (pmProjectIds instanceof Set) {
+      try {
+        const countedTaskKeys = new Set();
 
-      // Scan all localStorage keys for project listTasks and boardTasks
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        if (!key) continue;
+        // Scan localStorage keys strictly for this PM's project listTasks and boardTasks
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (!key) continue;
 
-        let projectId = null;
-        let isList = false;
-        let isBoard = false;
+          let projectId = null;
+          let isList = false;
+          let isBoard = false;
 
-        if (key.startsWith('pmpulse_listTasks_')) {
-          projectId = key.replace('pmpulse_listTasks_', '');
-          isList = true;
-        } else if (key.startsWith('pmpulse_boardTasks_')) {
-          projectId = key.replace('pmpulse_boardTasks_', '');
-          isBoard = true;
-        }
+          if (key.startsWith('pmpulse_listTasks_')) {
+            projectId = key.replace('pmpulse_listTasks_', '');
+            isList = true;
+          } else if (key.startsWith('pmpulse_boardTasks_')) {
+            projectId = key.replace('pmpulse_boardTasks_', '');
+            isBoard = true;
+          }
 
-        if (projectId && (isList || isBoard)) {
-          const raw = localStorage.getItem(key);
+          if (projectId && (isList || isBoard)) {
+            if (!pmProjectIds.has(String(projectId))) continue;
+            const raw = localStorage.getItem(key);
           if (raw) {
             try {
               const taskList = JSON.parse(raw);
@@ -540,14 +556,15 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                   }
                 });
               }
-            } catch (err) {
-              console.error(`Error parsing task data for ${key}:`, err);
+              } catch (err) {
+                console.error(`Error parsing task data for ${key}:`, err);
+              }
             }
           }
         }
+      } catch (err) {
+        console.error('Error computing local employee active tasks:', err);
       }
-    } catch (err) {
-      console.error('Error computing local employee active tasks:', err);
     }
 
     const dbCount = Number(emp.active_task_count) || 0;
@@ -592,7 +609,7 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
 
       return true;
     });
-  }, [employees, activeKpiFilter, search]);
+  }, [employees, pmProjectIds, activeKpiFilter, search]);
 
   // Table Pagination
   const TABLE_ITEMS_PER_PAGE = 8;
@@ -1014,7 +1031,9 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                 {paginatedTableEmployees.map((emp, idx) => (
                   <tr
                     key={emp.id}
-                    className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors group"
+                    onClick={() => setViewingProfileEmployee(emp)}
+                    title={`Click to view profile for ${emp.full_name}`}
+                    className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors group cursor-pointer"
                   >
                     {/* Contributor Name & Email */}
                     <td className="py-3 px-4">
@@ -1092,7 +1111,10 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                     </td>
 
                     {/* Actions — Kebab Menu */}
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                    <td
+                      className="py-3 px-4 text-right whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <div
                         className="relative inline-block text-left"
                         ref={openKebabEmployeeId === emp.id ? kebabContainerRef : null}
@@ -1206,7 +1228,9 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
           {filteredEmployees.map(emp => (
             <div
               key={emp.id}
-              className="jira-card p-5 flex flex-col justify-between group transition-all"
+              onClick={() => setViewingProfileEmployee(emp)}
+              title={`Click to view profile for ${emp.full_name}`}
+              className="jira-card p-5 flex flex-col justify-between group transition-all cursor-pointer"
               style={{ background: 'var(--color-surface-solid)' }}
             >
               <div>
@@ -1271,9 +1295,13 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
               </div>
 
               {/* Actions */}
-              <div className="flex items-center gap-2 w-full">
+              <div
+                className="flex items-center gap-2 w-full"
+                onClick={(e) => e.stopPropagation()}
+              >
                 <button
-                  onClick={() => {
+                  onClick={(e) => {
+                    e.stopPropagation();
                     setEditingContributor(emp);
                     setIsEditModalOpen(true);
                   }}
@@ -1283,14 +1311,20 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                   <Edit size={18} />
                 </button>
                 <button
-                  onClick={() => onSelectEmployee360(emp.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectEmployee360(emp.id);
+                  }}
                   className="btn-secondary flex-1 justify-center"
                 >
                   <span>View 360° Analysis</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
                 <button
-                  onClick={() => setRemoveTarget({ id: emp.id, full_name: emp.full_name })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setRemoveTarget({ id: emp.id, full_name: emp.full_name });
+                  }}
                   title="Remove employee"
                   className="flex items-center justify-center w-9 h-9 rounded-lg border border-red-200 text-red-500 hover:bg-red-50 hover:border-red-400 transition-colors flex-shrink-0"
                   style={{ background: '#FFF5F5' }}
@@ -1767,6 +1801,47 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
             fetchDirectory();
           }}
         />
+      )}
+      {/* Read-Only Contributor Profile Pop-up Modal */}
+      {viewingProfileEmployee && createPortal(
+        <div
+          className="fixed inset-0 w-screen h-screen z-[9990] flex items-center justify-center p-4 sm:p-6 bg-black/70 backdrop-blur-sm animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setViewingProfileEmployee(null);
+          }}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl shadow-2xl p-4 sm:p-6 border border-slate-200 dark:border-slate-800"
+            style={{ background: 'var(--color-bg)' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <PersonalProfile
+              key={viewingProfileEmployee.id}
+              user={viewingProfileEmployee}
+              targetUserId={viewingProfileEmployee.id}
+              readOnly={true}
+              isModal={true}
+              onClose={() => setViewingProfileEmployee(null)}
+              onBack={() => setViewingProfileEmployee(null)}
+              onProfileLoaded={(freshUser) => {
+                if (!freshUser?.id) return;
+                setEmployees(prev => prev.map(e => (
+                  e.id === freshUser.id
+                    ? {
+                        ...e,
+                        full_name: freshUser.full_name ?? e.full_name,
+                        role_title: freshUser.role_title ?? e.role_title,
+                        avatar_url: freshUser.avatar_url !== undefined ? freshUser.avatar_url : e.avatar_url,
+                        status: freshUser.status ?? e.status,
+                        employment_type: freshUser.employment_type ?? e.employment_type,
+                      }
+                    : e
+                )));
+              }}
+            />
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

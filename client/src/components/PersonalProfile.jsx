@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { getStoredUser, setStoredUser } from '../utils/tabSession';
@@ -22,7 +23,9 @@ import {
   FileCheck,
   AlertCircle,
   Trash2,
-  MoreVertical
+  MoreVertical,
+  Eye,
+  ExternalLink
 } from 'lucide-react';
 
 function getInitials(name) {
@@ -62,9 +65,39 @@ function formatFileSize(bytes) {
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 }
 
-export default function PersonalProfile({ user, onBack }) {
+function createResumePreviewObjectUrl(dataUrl, fallbackMime, fileName) {
+  if (!dataUrl || typeof dataUrl !== 'string') return { url: null, mime: null };
+  const ext = (fileName || '').split('.').pop()?.toLowerCase();
+  const matches = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  let resolvedMime = matches ? matches[1] : (fallbackMime || 'application/octet-stream');
+  if (ext === 'pdf') {
+    resolvedMime = 'application/pdf';
+  }
+  const base64Payload = (matches ? matches[2] : dataUrl).replace(/\s/g, '');
+  const binaryStr = window.atob(base64Payload);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i += 1) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: resolvedMime });
+  return { url: URL.createObjectURL(blob), mime: resolvedMime };
+}
+
+export default function PersonalProfile({
+  user,
+  onBack,
+  targetUserId = null,
+  readOnly = false,
+  isModal = false,
+  onClose = null,
+  onProfileLoaded = null,
+}) {
   const { user: authUser, updateUser, refreshUsers } = useAuth();
-  const currentUser = authUser || user;
+  const isReadOnly = Boolean(readOnly);
+  const isViewingOtherUser = targetUserId !== null && targetUserId !== undefined;
+  const [viewedUser, setViewedUser] = useState(isViewingOtherUser ? user || null : null);
+  const [profileError, setProfileError] = useState(null);
+  const currentUser = isViewingOtherUser ? (viewedUser || user) : (authUser || user);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -124,6 +157,12 @@ export default function PersonalProfile({ user, onBack }) {
   // Avatar change/remove modal state
   const [showAvatarModal, setShowAvatarModal] = useState(false);
 
+  // Resume document preview modal state
+  const [resumePreviewOpen, setResumePreviewOpen] = useState(false);
+  const [resumePreviewUrl, setResumePreviewUrl] = useState(null);
+  const [resumePreviewMime, setResumePreviewMime] = useState(null);
+  const [resumePreviewError, setResumePreviewError] = useState(null);
+
   // Read more / Read less toggle
   const [isAboutExpanded, setIsAboutExpanded] = useState(false);
   const [newSkillInput, setNewSkillInput] = useState('');
@@ -143,31 +182,104 @@ export default function PersonalProfile({ user, onBack }) {
     };
   }, [showResumeMenu]);
 
-  // 1. Fetch user profile from database on mount (isolated per authenticated user)
+  // Build / revoke object URL for inline browser resume preview
+  useEffect(() => {
+    if (!resumePreviewOpen || !profileData.resumeData) {
+      setResumePreviewUrl(null);
+      setResumePreviewMime(null);
+      setResumePreviewError(null);
+      return undefined;
+    }
+
+    let createdUrl = null;
+    try {
+      const { url, mime } = createResumePreviewObjectUrl(
+        profileData.resumeData,
+        profileData.resumeType,
+        profileData.resumeName
+      );
+      createdUrl = url;
+      setResumePreviewUrl(url);
+      setResumePreviewMime(mime);
+      setResumePreviewError(null);
+    } catch (err) {
+      console.error('Failed to prepare resume preview:', err);
+      setResumePreviewUrl(null);
+      setResumePreviewMime(null);
+      setResumePreviewError('Unable to generate an inline preview for this file. You can still download it below.');
+    }
+
+    return () => {
+      if (createdUrl) {
+        URL.revokeObjectURL(createdUrl);
+      }
+    };
+  }, [resumePreviewOpen, profileData.resumeData, profileData.resumeType, profileData.resumeName]);
+
+  // Close preview modal with Escape key
+  useEffect(() => {
+    if (!resumePreviewOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setResumePreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [resumePreviewOpen]);
+
+  // 1. Fetch user profile from database on mount (isolated per authenticated user or targetUserId)
   useEffect(() => {
     let isMounted = true;
     async function loadUserProfile() {
       try {
         setLoading(true);
-        const res = await api.profile.getMe();
-        if (res?.profile && isMounted) {
-          const p = res.profile;
-          const isPmUser = (currentUser?.user_type === 'pm');
-          setProfileData({
-            name: p.full_name || currentUser?.full_name || '',
-            role: isPmUser ? (p.role_title || '') : (p.role_title || currentUser?.role_title || ''),
-            experience: p.experience || '',
-            about: p.about || '',
-            resumeName: p.resume_data ? (p.resume_name || null) : null,
-            resumeData: p.resume_data || null,
-            resumeType: p.resume_type || null,
-            resumeSize: p.resume_size || null,
-            skills: Array.isArray(p.skills) ? p.skills : [],
-            avatarUrl: p.avatar_url || currentUser?.avatar_url || null
-          });
+        setProfileError(null);
+        if (isViewingOtherUser) {
+          const res = await api.profile.getByUserId(targetUserId);
+          if (isMounted) {
+            const target = res?.user || user || null;
+            const p = res?.profile || {};
+            setViewedUser(target);
+            setProfileData({
+              name: p.full_name || target?.full_name || '',
+              role: p.role_title || target?.role_title || '',
+              experience: p.experience || '',
+              about: p.about || '',
+              resumeName: p.resume_data ? (p.resume_name || null) : null,
+              resumeData: p.resume_data || null,
+              resumeType: p.resume_type || null,
+              resumeSize: p.resume_size || null,
+              skills: Array.isArray(p.skills) ? p.skills : [],
+              avatarUrl: p.avatar_url ?? target?.avatar_url ?? null
+            });
+            if (target && typeof onProfileLoaded === 'function') {
+              onProfileLoaded(target);
+            }
+          }
+        } else {
+          const res = await api.profile.getMe();
+          if (res?.profile && isMounted) {
+            const p = res.profile;
+            setProfileData({
+              name: p.full_name || authUser?.full_name || user?.full_name || '',
+              role: p.role_title || authUser?.role_title || user?.role_title || '',
+              experience: p.experience || '',
+              about: p.about || '',
+              resumeName: p.resume_data ? (p.resume_name || null) : null,
+              resumeData: p.resume_data || null,
+              resumeType: p.resume_type || null,
+              resumeSize: p.resume_size || null,
+              skills: Array.isArray(p.skills) ? p.skills : [],
+              avatarUrl: p.avatar_url ?? authUser?.avatar_url ?? user?.avatar_url ?? null
+            });
+          }
         }
       } catch (err) {
         console.error('Failed to load profile from database:', err);
+        if (isMounted && isViewingOtherUser) {
+          setProfileError(err?.message || 'Failed to load profile details.');
+        }
       } finally {
         if (isMounted) setLoading(false);
       }
@@ -175,10 +287,11 @@ export default function PersonalProfile({ user, onBack }) {
 
     loadUserProfile();
     return () => { isMounted = false; };
-  }, [currentUser?.id]);
+  }, [targetUserId, isViewingOtherUser, authUser?.id, user?.id]);
 
   // Save changes to database helper
   const saveToDatabase = async (updatedFields) => {
+    if (isReadOnly || isViewingOtherUser) return;
     try {
       setSaving(true);
       const merged = { ...profileData, ...updatedFields };
@@ -198,6 +311,27 @@ export default function PersonalProfile({ user, onBack }) {
       };
 
       await api.profile.updateMe(payload);
+
+      if (updatedFields.name !== undefined || updatedFields.role !== undefined) {
+        const authPatch = {};
+        if (updatedFields.name !== undefined && String(merged.name || '').trim()) {
+          authPatch.full_name = String(merged.name).trim();
+        }
+        if (updatedFields.role !== undefined && String(merged.role || '').trim()) {
+          authPatch.role_title = String(merged.role).trim();
+        }
+        if (Object.keys(authPatch).length > 0) {
+          updateUser(authPatch);
+          const parsed = getStoredUser();
+          if (parsed) {
+            setStoredUser({ ...parsed, ...authPatch });
+          }
+          if (typeof refreshUsers === 'function') {
+            refreshUsers();
+          }
+        }
+      }
+
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2000);
     } catch (err) {
@@ -372,8 +506,14 @@ export default function PersonalProfile({ user, onBack }) {
     }
   };
 
+  const handleOpenResumePreview = () => {
+    if (!profileData.resumeData) return;
+    setShowResumeMenu(false);
+    setResumePreviewOpen(true);
+  };
+
   const renderResumeKebabMenu = () => (
-    <div className="relative" ref={resumeMenuRef}>
+    <div className="relative" ref={resumeMenuRef} onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
         onClick={(e) => {
@@ -511,7 +651,7 @@ export default function PersonalProfile({ user, onBack }) {
   };
 
   return (
-    <div className="w-full font-sans antialiased animate-fade-up pb-16 space-y-6" style={{ color: 'var(--color-text-1)' }}>
+    <div className={`w-full font-sans antialiased animate-fade-up space-y-6 ${isModal ? 'pb-2' : 'pb-16'}`} style={{ color: 'var(--color-text-1)' }}>
       
       {/* ── TOP ACTION BAR ────────────────────────────────────────── */}
       <div 
@@ -519,18 +659,22 @@ export default function PersonalProfile({ user, onBack }) {
         style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}
       >
         <div className="flex items-center gap-3">
-          <button
-            onClick={onBack}
-            className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-all bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700/80 border border-slate-300 dark:border-slate-700/70 shadow-xs"
-            title="Return to prior workspace"
-          >
-            <ArrowLeft size={14} />
-            <span>Back to Workspace</span>
-          </button>
+          {!isModal && (
+            <>
+              <button
+                onClick={onBack}
+                className="flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition-all bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700/80 border border-slate-300 dark:border-slate-700/70 shadow-xs"
+                title="Return to prior workspace"
+              >
+                <ArrowLeft size={14} />
+                <span>Back to Workspace</span>
+              </button>
 
-          <div className="h-4 w-[1px] bg-slate-300 dark:bg-slate-700 hidden sm:block" />
+              <div className="h-4 w-[1px] bg-slate-300 dark:bg-slate-700 hidden sm:block" />
+            </>
+          )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
               Personal Profile
             </span>
@@ -538,30 +682,65 @@ export default function PersonalProfile({ user, onBack }) {
               className="text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wider text-slate-950 font-mono shadow-xs"
               style={{ background: 'var(--acube-gold)' }}
             >
-              {profileData.role || 'Member'}
+              {profileData.role || currentUser?.role_title || 'Member'}
             </span>
+            {isReadOnly && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded uppercase tracking-wider bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700">
+                Read-Only
+              </span>
+            )}
           </div>
         </div>
 
         {/* Status Indicators */}
         <div className="flex items-center gap-3">
-          {saving && (
+          {!isReadOnly && saving && (
             <span className="flex items-center gap-1.5 text-xs text-[var(--acube-gold)] font-medium animate-pulse">
               <Loader2 size={13} className="animate-spin" /> Saving to database...
             </span>
           )}
-          {saveSuccess && (
+          {!isReadOnly && saveSuccess && (
             <span className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 font-semibold animate-fade-up">
               <Check size={14} /> Saved
             </span>
           )}
           <span className="text-[11px] font-mono text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900/60 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-800">
-            ID: {user?.id ? `USR-${String(user.id).padStart(4, '0')}` : 'AUTH'}
+            ID: {currentUser?.id ? `USR-${String(currentUser.id).padStart(4, '0')}` : 'AUTH'}
           </span>
+          {isModal && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white bg-slate-100 hover:bg-slate-200 dark:bg-slate-800/80 dark:hover:bg-slate-700/80 border border-slate-300 dark:border-slate-700/70 transition-colors cursor-pointer"
+              title="Close profile"
+              aria-label="Close profile"
+            >
+              <X size={15} />
+            </button>
+          )}
         </div>
       </div>
 
       {/* ── MAIN PROFILE CONTENT GRID ─────────────────────────────── */}
+      {isViewingOtherUser && loading ? (
+        <div
+          className="jira-card p-12 rounded-xl shadow-lg flex flex-col items-center justify-center gap-3 text-center"
+          style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}
+        >
+          <Loader2 size={28} className="animate-spin text-[var(--acube-gold)]" />
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            Loading latest profile details...
+          </p>
+        </div>
+      ) : isViewingOtherUser && profileError ? (
+        <div
+          className="jira-card p-8 rounded-xl shadow-lg flex items-center gap-3 text-sm text-rose-600 dark:text-rose-400"
+          style={{ background: 'var(--color-surface-solid)', border: '1px solid var(--color-border)' }}
+        >
+          <AlertCircle size={18} className="shrink-0" />
+          <span>{profileError}</span>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         
         {/* ── LEFT COLUMN: IDENTITY & CORE CREDENTIALS ─────────────── */}
@@ -579,9 +758,11 @@ export default function PersonalProfile({ user, onBack }) {
             <div className="relative group">
               {/* Avatar Click & Camera Button trigger modal */}
               <div 
-                className="w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden shadow-xl bg-slate-100 dark:bg-slate-950 flex items-center justify-center cursor-pointer border-2 border-slate-300 dark:border-slate-700/80 group-hover:border-[var(--acube-gold)] transition-all"
-                onClick={() => setShowAvatarModal(true)}
-                title="Click to update or remove profile photo"
+                className={`w-24 h-24 sm:w-28 sm:h-28 rounded-full overflow-hidden shadow-xl bg-slate-100 dark:bg-slate-950 flex items-center justify-center border-2 border-slate-300 dark:border-slate-700/80 transition-all ${
+                  isReadOnly ? '' : 'cursor-pointer group-hover:border-[var(--acube-gold)]'
+                }`}
+                onClick={() => { if (!isReadOnly) setShowAvatarModal(true); }}
+                title={isReadOnly ? (profileData.name || 'Member') : 'Click to update or remove profile photo'}
               >
                 {profileData.avatarUrl ? (
                   <img 
@@ -602,22 +783,26 @@ export default function PersonalProfile({ user, onBack }) {
                 )}
               </div>
 
-              {/* Hidden file input for uploading new image */}
-              <input
-                ref={avatarFileInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={handleAvatarFileSelect}
-              />
-              <button
-                type="button"
-                onClick={() => setShowAvatarModal(true)}
-                className="absolute bottom-0 right-0 bg-[var(--acube-gold)] hover:bg-yellow-400 text-slate-950 p-2 rounded-full shadow-lg transition-transform hover:scale-110 cursor-pointer"
-                title="Update or remove profile photo"
-              >
-                <Camera size={13} strokeWidth={2.5} />
-              </button>
+              {!isReadOnly && (
+                <>
+                  {/* Hidden file input for uploading new image */}
+                  <input
+                    ref={avatarFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={handleAvatarFileSelect}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowAvatarModal(true)}
+                    className="absolute bottom-0 right-0 bg-[var(--acube-gold)] hover:bg-yellow-400 text-slate-950 p-2 rounded-full shadow-lg transition-transform hover:scale-110 cursor-pointer"
+                    title="Update or remove profile photo"
+                  >
+                    <Camera size={13} strokeWidth={2.5} />
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="text-center sm:text-left flex-1 min-w-0">
@@ -628,12 +813,16 @@ export default function PersonalProfile({ user, onBack }) {
                 <Briefcase size={12} className="text-[var(--acube-gold)]" />
                 <span className="truncate">{profileData.role || 'Contributor'}</span>
               </p>
-              <div className="flex items-center justify-center sm:justify-start gap-2 mt-2.5">
-                <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
-                  Active
+              <div className="flex items-center justify-center sm:justify-start gap-2 mt-2.5 flex-wrap">
+                <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                  currentUser?.status === 'inactive'
+                    ? 'bg-slate-500/15 text-slate-600 dark:text-slate-400 border-slate-500/30'
+                    : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                }`}>
+                  {currentUser?.status === 'inactive' ? 'Inactive' : 'Active'}
                 </span>
                 <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-500/15 text-blue-700 dark:text-blue-400 border border-blue-500/30">
-                  {user?.employment_type || 'Full Time Contributor'}
+                  {currentUser?.employment_type || 'Full Time Contributor'}
                 </span>
               </div>
             </div>
@@ -649,47 +838,49 @@ export default function PersonalProfile({ user, onBack }) {
                   <User size={12} className="text-[var(--acube-gold)]" />
                   Full Name
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isEditingName) {
-                      saveToDatabase({ name: profileData.name });
-                      setIsEditingName(false);
-                    } else {
-                      setIsEditingName(true);
-                    }
-                  }}
-                  className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
-                  title={isEditingName ? "Save Name" : "Edit Name"}
-                >
-                  {isEditingName ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isEditingName) {
+                        saveToDatabase({ name: profileData.name });
+                        setIsEditingName(false);
+                      } else {
+                        setIsEditingName(true);
+                      }
+                    }}
+                    className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                    title={isEditingName ? "Save Name" : "Edit Name"}
+                  >
+                    {isEditingName ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
+                  </button>
+                )}
               </div>
 
               <input
                 ref={nameInputRef}
                 type="text"
                 value={profileData.name}
-                readOnly={!isEditingName}
-                onChange={(e) => setProfileData(prev => ({ ...prev, name: e.target.value }))}
+                readOnly={isReadOnly || !isEditingName}
+                onChange={(e) => { if (!isReadOnly) setProfileData(prev => ({ ...prev, name: e.target.value })); }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (!isReadOnly && e.key === 'Enter') {
                     saveToDatabase({ name: profileData.name });
                     setIsEditingName(false);
                   }
                 }}
                 onBlur={() => {
-                  if (isEditingName) {
+                  if (!isReadOnly && isEditingName) {
                     saveToDatabase({ name: profileData.name });
                     setIsEditingName(false);
                   }
                 }}
                 className={`w-full text-base sm:text-lg font-semibold transition-all rounded px-2.5 py-1 ${
-                  isEditingName
+                  !isReadOnly && isEditingName
                     ? 'bg-white dark:bg-slate-900 border border-[var(--acube-gold)] text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--acube-gold)]/40 shadow-xs'
                     : 'bg-transparent text-slate-900 dark:text-slate-100 border-transparent outline-none cursor-default'
                 }`}
-                placeholder="Enter full name"
+                placeholder={isReadOnly ? 'Not specified' : 'Enter full name'}
               />
             </div>
 
@@ -700,47 +891,49 @@ export default function PersonalProfile({ user, onBack }) {
                   <Briefcase size={12} className="text-[var(--acube-gold)]" />
                   Role / Title
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isEditingRole) {
-                      saveToDatabase({ role: profileData.role });
-                      setIsEditingRole(false);
-                    } else {
-                      setIsEditingRole(true);
-                    }
-                  }}
-                  className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
-                  title={isEditingRole ? "Save Role" : "Edit Role"}
-                >
-                  {isEditingRole ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isEditingRole) {
+                        saveToDatabase({ role: profileData.role });
+                        setIsEditingRole(false);
+                      } else {
+                        setIsEditingRole(true);
+                      }
+                    }}
+                    className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                    title={isEditingRole ? "Save Role" : "Edit Role"}
+                  >
+                    {isEditingRole ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
+                  </button>
+                )}
               </div>
 
               <input
                 ref={roleInputRef}
                 type="text"
                 value={profileData.role}
-                readOnly={!isEditingRole}
-                onChange={(e) => setProfileData(prev => ({ ...prev, role: e.target.value }))}
+                readOnly={isReadOnly || !isEditingRole}
+                onChange={(e) => { if (!isReadOnly) setProfileData(prev => ({ ...prev, role: e.target.value })); }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (!isReadOnly && e.key === 'Enter') {
                     saveToDatabase({ role: profileData.role });
                     setIsEditingRole(false);
                   }
                 }}
                 onBlur={() => {
-                  if (isEditingRole) {
+                  if (!isReadOnly && isEditingRole) {
                     saveToDatabase({ role: profileData.role });
                     setIsEditingRole(false);
                   }
                 }}
                 className={`w-full text-base sm:text-lg font-semibold transition-all rounded px-2.5 py-1 ${
-                  isEditingRole
+                  !isReadOnly && isEditingRole
                     ? 'bg-white dark:bg-slate-900 border border-[var(--acube-gold)] text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--acube-gold)]/40 shadow-xs'
                     : 'bg-transparent text-slate-900 dark:text-slate-100 border-transparent outline-none cursor-default'
                 }`}
-                placeholder="Enter role title"
+                placeholder={isReadOnly ? 'Not specified' : 'Enter role title'}
               />
             </div>
 
@@ -751,47 +944,49 @@ export default function PersonalProfile({ user, onBack }) {
                   <Clock size={12} className="text-[var(--acube-gold)]" />
                   Years of Experience
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isEditingExp) {
-                      saveToDatabase({ experience: profileData.experience });
-                      setIsEditingExp(false);
-                    } else {
-                      setIsEditingExp(true);
-                    }
-                  }}
-                  className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
-                  title={isEditingExp ? "Save Experience" : "Edit Experience"}
-                >
-                  {isEditingExp ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
-                </button>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isEditingExp) {
+                        saveToDatabase({ experience: profileData.experience });
+                        setIsEditingExp(false);
+                      } else {
+                        setIsEditingExp(true);
+                      }
+                    }}
+                    className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                    title={isEditingExp ? "Save Experience" : "Edit Experience"}
+                  >
+                    {isEditingExp ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
+                  </button>
+                )}
               </div>
 
               <input
                 ref={expInputRef}
                 type="text"
                 value={profileData.experience}
-                readOnly={!isEditingExp}
-                onChange={(e) => setProfileData(prev => ({ ...prev, experience: e.target.value }))}
+                readOnly={isReadOnly || !isEditingExp}
+                onChange={(e) => { if (!isReadOnly) setProfileData(prev => ({ ...prev, experience: e.target.value })); }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (!isReadOnly && e.key === 'Enter') {
                     saveToDatabase({ experience: profileData.experience });
                     setIsEditingExp(false);
                   }
                 }}
                 onBlur={() => {
-                  if (isEditingExp) {
+                  if (!isReadOnly && isEditingExp) {
                     saveToDatabase({ experience: profileData.experience });
                     setIsEditingExp(false);
                   }
                 }}
                 className={`w-full text-base sm:text-lg font-semibold transition-all rounded px-2.5 py-1 ${
-                  isEditingExp
+                  !isReadOnly && isEditingExp
                     ? 'bg-white dark:bg-slate-900 border border-[var(--acube-gold)] text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--acube-gold)]/40 shadow-xs'
                     : 'bg-transparent text-slate-900 dark:text-slate-100 border-transparent outline-none cursor-default'
                 }`}
-                placeholder="e.g. 10+ years"
+                placeholder={isReadOnly ? 'Not specified' : 'e.g. 10+ years'}
               />
             </div>
 
@@ -811,24 +1006,26 @@ export default function PersonalProfile({ user, onBack }) {
                 <FileText size={14} className="text-[var(--acube-gold)]" />
                 Professional Summary & Bio
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  if (isEditingAbout) {
-                    saveToDatabase({ about: profileData.about });
-                    setIsEditingAbout(false);
-                  } else {
-                    setIsEditingAbout(true);
-                  }
-                }}
-                className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
-                title={isEditingAbout ? "Save Biography" : "Edit Biography"}
-              >
-                {isEditingAbout ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isEditingAbout) {
+                      saveToDatabase({ about: profileData.about });
+                      setIsEditingAbout(false);
+                    } else {
+                      setIsEditingAbout(true);
+                    }
+                  }}
+                  className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                  title={isEditingAbout ? "Save Biography" : "Edit Biography"}
+                >
+                  {isEditingAbout ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
+                </button>
+              )}
             </div>
 
-            {isEditingAbout ? (
+            {!isReadOnly && isEditingAbout ? (
               <div className="space-y-2.5">
                 <textarea
                   ref={aboutTextareaRef}
@@ -873,7 +1070,7 @@ export default function PersonalProfile({ user, onBack }) {
                     )
                   ) : (
                     <span className="text-xs text-slate-500 dark:text-slate-400 italic">
-                      No summary provided yet. Click the pencil icon to add a bio.
+                      {isReadOnly ? 'No summary provided yet.' : 'No summary provided yet. Click the pencil icon to add a bio.'}
                     </span>
                   )}
                 </p>
@@ -918,14 +1115,26 @@ export default function PersonalProfile({ user, onBack }) {
             )}
 
             {profileData.resumeData ? (
-              /* VIEW MODE: Actual Uploaded Document Display Card */
-              <div className="bg-slate-50 hover:bg-slate-100/90 dark:bg-slate-900/70 dark:hover:bg-slate-900 border border-slate-200 hover:border-slate-300 dark:border-slate-800 dark:hover:border-slate-700/80 rounded-xl p-3.5 flex items-center gap-3.5 transition-all shadow-xs">
+              /* VIEW MODE: Actual Uploaded Document Display Card (clickable to preview) */
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={handleOpenResumePreview}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleOpenResumePreview();
+                  }
+                }}
+                title="Click to preview uploaded resume document"
+                className="bg-slate-50 hover:bg-slate-100/90 dark:bg-slate-900/70 dark:hover:bg-slate-900 border border-slate-200 hover:border-[var(--acube-gold)]/60 dark:border-slate-800 dark:hover:border-[var(--acube-gold)]/60 rounded-xl p-3.5 flex items-center gap-3.5 transition-all shadow-xs cursor-pointer group/resume"
+              >
                 {/* Format-specific badge */}
                 <div className={`w-10 h-10 rounded-lg flex items-center justify-center font-bold text-xs flex-shrink-0 ${getResumeFileMeta(profileData.resumeName).badgeClass}`}>
                   <FileText size={20} />
                 </div>
                 <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-200 truncate">
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-200 truncate group-hover/resume:text-[var(--acube-gold)] transition-colors">
                     {profileData.resumeName || 'Resume.pdf'}
                   </p>
                   <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
@@ -933,17 +1142,24 @@ export default function PersonalProfile({ user, onBack }) {
                     {getResumeFileMeta(profileData.resumeName).typeLabel} • Ready for Review
                   </p>
                 </div>
-                {/* Action / Kebab Menu at exact place */}
-                {renderResumeKebabMenu()}
+                <span className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 group-hover/resume:text-[var(--acube-gold)] transition-colors pr-1">
+                  <Eye size={14} />
+                  <span>Preview</span>
+                </span>
+                {/* Action / Kebab Menu at exact place (hidden in readOnly view) */}
+                {!isReadOnly && renderResumeKebabMenu()}
               </div>
             ) : (
               /* VIEW MODE: When no document is uploaded */
-              <div className="flex items-center justify-between py-2.5 px-0.5">
+              <div className="flex items-center justify-between py-2.5 px-0.5 gap-3">
                 <p className="text-sm font-semibold text-rose-500 dark:text-rose-400">
-                  no document uploaded yet.
+                  no document uploaded yet.{' '}
+                  <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                    (Documents uploaded are preferred more in pdf format.)
+                  </span>
                 </p>
-                {/* Action / Kebab Menu at exact place */}
-                {renderResumeKebabMenu()}
+                {/* Action / Kebab Menu at exact place (hidden in readOnly view) */}
+                {!isReadOnly && renderResumeKebabMenu()}
               </div>
             )}
           </div>
@@ -955,17 +1171,19 @@ export default function PersonalProfile({ user, onBack }) {
                 <Sparkles size={14} className="text-[var(--acube-gold)]" />
                 Technical Competencies & Skills
               </span>
-              <button
-                type="button"
-                onClick={() => setIsEditingSkills(prev => !prev)}
-                className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
-                title={isEditingSkills ? "Done Editing Skills" : "Edit Skills"}
-              >
-                {isEditingSkills ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={() => setIsEditingSkills(prev => !prev)}
+                  className="p-1 rounded text-slate-500 dark:text-slate-400 hover:text-[var(--acube-gold)] hover:bg-slate-100 dark:hover:bg-slate-800/70 transition-colors"
+                  title={isEditingSkills ? "Done Editing Skills" : "Edit Skills"}
+                >
+                  {isEditingSkills ? <Check size={15} className="text-emerald-600 dark:text-emerald-400" /> : <Pencil size={13} />}
+                </button>
+              )}
             </div>
 
-            {isEditingSkills && (
+            {!isReadOnly && isEditingSkills && (
               <form onSubmit={handleAddSkill} className="flex gap-2 mb-3">
                 <input
                   type="text"
@@ -991,7 +1209,7 @@ export default function PersonalProfile({ user, onBack }) {
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium bg-slate-100 hover:bg-slate-200/80 text-slate-800 border border-slate-200/90 dark:bg-slate-900/90 dark:hover:bg-slate-800 dark:text-slate-200 dark:border-slate-700/80 hover:border-[var(--acube-gold)]/60 dark:hover:border-[var(--acube-gold)]/60 transition-all shadow-2xs"
                 >
                   <span>{skill}</span>
-                  {isEditingSkills && (
+                  {!isReadOnly && isEditingSkills && (
                     <button
                       type="button"
                       onClick={() => handleRemoveSkill(skill)}
@@ -1004,7 +1222,9 @@ export default function PersonalProfile({ user, onBack }) {
                 </span>
               ))}
               {profileData.skills.length === 0 && (
-                <span className="text-xs text-slate-500 dark:text-slate-400 italic">No skills listed yet. Click pencil icon to add skills.</span>
+                <span className="text-xs text-slate-500 dark:text-slate-400 italic">
+                  {isReadOnly ? 'No skills listed yet.' : 'No skills listed yet. Click pencil icon to add skills.'}
+                </span>
               )}
             </div>
           </div>
@@ -1012,9 +1232,10 @@ export default function PersonalProfile({ user, onBack }) {
         </div>
 
       </div>
+      )}
 
       {/* ── PROFILE PHOTO MODAL (Remove Existing Image / Upload New Image) ── */}
-      {showAvatarModal && (
+      {!isReadOnly && showAvatarModal && (
         <div 
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs animate-fade-in"
           onClick={() => setShowAvatarModal(false)}
@@ -1106,6 +1327,124 @@ export default function PersonalProfile({ user, onBack }) {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ── RESUME DOCUMENT PREVIEW MODAL (Portaled to body for center-viewport display) ── */}
+      {resumePreviewOpen && createPortal(
+        <div
+          className="fixed inset-0 w-screen h-screen z-[10050] flex items-center justify-center p-4 sm:p-6 bg-black/75 backdrop-blur-sm animate-fade-in"
+          onClick={() => setResumePreviewOpen(false)}
+        >
+          <div
+            className="jira-card w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+            style={{ background: 'var(--color-surface-solid)', height: '86vh' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Preview Modal Header */}
+            <div className="flex items-center justify-between gap-4 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className={`w-9 h-9 rounded-lg flex items-center justify-center shrink-0 ${getResumeFileMeta(profileData.resumeName).badgeClass}`}>
+                  <FileText size={18} />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    {profileData.resumeName || 'Resume.pdf'}
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {profileData.resumeSize ? `${profileData.resumeSize} • ` : ''}
+                    {getResumeFileMeta(profileData.resumeName).typeLabel}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {resumePreviewUrl && (resumePreviewMime === 'application/pdf' || (profileData.resumeName || '').toLowerCase().endsWith('.pdf')) && (
+                  <a
+                    href={resumePreviewUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 transition-colors"
+                    title="Open PDF in new browser tab"
+                  >
+                    <ExternalLink size={13} />
+                    <span className="hidden sm:inline">New Tab</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={handleMenuDownload}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--acube-gold)] hover:bg-yellow-400 text-slate-950 transition-colors cursor-pointer"
+                  title="Download resume document"
+                >
+                  <Download size={13} />
+                  <span>Download</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResumePreviewOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  title="Close preview"
+                  aria-label="Close preview"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+
+            {/* Preview Modal Content */}
+            <div className="flex-1 min-h-0 bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden">
+              {resumePreviewError ? (
+                <div className="max-w-md text-center p-6 space-y-3">
+                  <AlertCircle size={32} className="mx-auto text-amber-500" />
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    {resumePreviewError}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleMenuDownload}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-[var(--acube-gold)] hover:bg-yellow-400 text-slate-950 cursor-pointer"
+                  >
+                    <Download size={14} />
+                    <span>Download Document</span>
+                  </button>
+                </div>
+              ) : resumePreviewUrl && (resumePreviewMime === 'application/pdf' || (profileData.resumeName || '').toLowerCase().endsWith('.pdf')) ? (
+                <iframe
+                  src={resumePreviewUrl}
+                  title={profileData.resumeName || 'Resume Preview'}
+                  className="w-full h-full border-0 bg-white"
+                />
+              ) : resumePreviewUrl && resumePreviewMime?.startsWith('image/') ? (
+                <div className="w-full h-full overflow-auto flex items-center justify-center p-4">
+                  <img
+                    src={resumePreviewUrl}
+                    alt={profileData.resumeName || 'Resume preview'}
+                    className="max-w-full max-h-full object-contain rounded-lg shadow-lg"
+                  />
+                </div>
+              ) : (
+                <div className="max-w-md text-center p-6 space-y-3">
+                  <FileText size={36} className="mx-auto text-blue-500" />
+                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+                    Inline browser preview is available for PDF documents.
+                  </p>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    This file ({profileData.resumeName || 'Document'}) is a non-PDF format. Download it to view it locally. (Documents uploaded are preferred more in pdf format.)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleMenuDownload}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-[var(--acube-gold)] hover:bg-yellow-400 text-slate-950 cursor-pointer"
+                  >
+                    <Download size={14} />
+                    <span>Download Document</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
     </div>
