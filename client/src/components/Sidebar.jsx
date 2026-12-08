@@ -9,7 +9,6 @@ import {
   LogOut,
   Zap,
   FolderKanban,
-  FileText,
   ScrollText,
 } from 'lucide-react';
 
@@ -34,7 +33,6 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
   ];
   const empNavItems = [
     { id: 'employee_overview',   label: 'Dashboard',  icon: FolderKanban },
-    { id: 'employee_daily_logs', label: 'Daily Logs', icon: FileText },
     { id: 'audit_log',           label: 'Audit Logs', icon: ScrollText },
   ];
   const navItems = isSuperuser ? superuserNavItems : (isPM ? pmNavItems : empNavItems);

@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
 import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
+import { callGeminiAPI } from './copilotController.js';
 
 const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/;
 
@@ -289,126 +290,263 @@ export const getEmployees = (req, res) => {
     }
 };
 
-// Helper to synthesize telemetry data into an elaborate executive performance summary via Gemini
-const generateExecutiveSummary = async (dataPayload, apiKey, timeoutMs = 4000) => {
+// Helper to synthesize telemetry data into a structured Module 4 executive profile via Gemini
+const generateExecutiveProfileAI = async (dataPayload, options = {}) => {
+    const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
         return null;
     }
 
+    const {
+        includeObservations = true,
+        logFilter = 'both',
+        scopeLabel = 'Overall Performance (All Projects)',
+        timeframeLabel = 'Since Onboarding'
+    } = options;
+
+    const logScopeDesc = logFilter === 'active_only'
+        ? 'Active Logs Only (focus strictly on productive/completed work submissions and task execution)'
+        : logFilter === 'blockers_only'
+        ? 'Blockers Only (focus strictly on blocker incidents, root causes across External Vendor / Internal Dept / Personal Leave, and unblocking)'
+        : 'Both Active Logs and Blockers';
+
+    const obsSchemaClause = includeObservations
+        ? `"summary_bullet_points": [
+    "Domain Execution: Concrete sentence citing their role and specific assigned task(s)/project(s).",
+    "Operational Cadence: Concrete sentence citing their exact productive log count, blocker count, and consistency within the selected timeframe.",
+    "Project Manager Action Plan: Concrete, actionable PM guidance grounded in their current scope, blockers, and workload."
+  ],
+  "pm_recommendations": "1 to 2 sentences of concrete next-step PM guidance tailored to this contributor."`
+        : `"summary_bullet_points": [],
+  "pm_recommendations": ""`;
+
     const systemInstruction = `You are a Senior Technical Project Management Analyst for PulsePM.
-Your task is to synthesize verified telemetry and daily work logs into a detailed, cohesive, and executive-level performance summary for a Project Manager.
+Your task is to synthesize verified contributor telemetry, assigned deliverables, and daily work logs into a structured, cohesive PM performance diagnostic profile.
+
+APPLIED ANALYSIS PARAMETERS:
+- Project Scope: ${scopeLabel}
+- Timeframe Window: ${timeframeLabel}
+- Log Filter Selection: ${logScopeDesc}
+- Include PM Key Observations & Action Plan: ${includeObservations ? 'YES' : 'NO (return summary_bullet_points as [] and pm_recommendations as "")'}
 
 CRITICAL CONSTRAINTS:
 1. Use ONLY facts, numbers, dates, task names, project names, and blocker reasons explicitly present in the provided JSON data. Never invent or extrapolate any project, technology, task title, date, or metric not present.
-2. Write a comprehensive, detailed executive summary of roughly 5 to 8 sentences formatted as a cohesive, professional paragraph.
-3. Do NOT use bullet points, markdown headers, or conversational introductions/conclusions. Return ONLY the executive summary text.
+2. Focus the analysis strictly on the selected Project Scope, Timeframe Window, and Log Filter Selection.
+3. Output strictly valid JSON (no markdown fences, no extra prose) matching this exact schema:
+{
+  "executive_assessment": "Cohesive 4 to 6 sentence executive paragraph for the Project Manager analyzing allocation, timeframe cadence, specific task progress, and/or blockers matching the filter.",
+  "core_strengths": ["3 to 4 concise competency/execution badges grounded strictly in their role, tasks, and work logs"],
+  "key_milestone_delivery": "Single concise headline citing their primary active/completed task deliverable from the JSON",
+  ${obsSchemaClause}
+}`;
 
-DIMENSIONS TO COVER:
-- Allocation & Workload Context: Role, allocated project names, active deliverables vs total task count, and workload capacity status.
-- Cadence & Consistency Index: Exact breakdown of verified submissions (green logs) vs. impediment/blocker days, date range/recency, and overall consistency score.
-- Specific Deliverable Progress: Explicitly cite the actual named tasks the employee is or was working on from the input.
-- Blocker & Friction Analysis: If blocker days exist, cite or closely paraphrase the exact blocker reasons (e.g. client meetings, vendor timeouts, dependency wait-times) and the affected task. If zero blockers exist, explicitly state their unblocked momentum.
-- Strategic PM Recommendation: Concrete operational observation on sprint pacing, dependency unblocking, or upcoming capacity alignment.`;
-
-    const userPrompt = `Synthesize the following telemetry data for employee ${dataPayload.employee?.name || 'the employee'} into an executive PM performance summary:
+    const userPrompt = `Synthesize the following verified telemetry for ${dataPayload.employee?.name || 'the contributor'} (Scope: ${scopeLabel} | Timeframe: ${timeframeLabel} | Filter: ${logFilter}) into the structured JSON performance diagnostic:
 
 ${JSON.stringify(dataPayload, null, 2)}`;
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const primaryModel = process.env.GEMINI_REPORT_MODEL || 'gemini-3-flash-preview';
+    const fallbackModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+    const baseOptions = {
+        model: primaryModel,
+        maxOutputTokens: 1800,
+        responseMimeType: 'application/json',
+        timeoutMs: 20000,
+        temperature: 0.3
+    };
 
     try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                system_instruction: {
-                    parts: [{ text: systemInstruction }]
-                },
-                contents: [
-                    {
-                        parts: [{ text: userPrompt }]
-                    }
-                ],
-                generationConfig: {
-                    temperature: 0.3,
-                    maxOutputTokens: 1000
-                }
-            }),
-            signal: controller.signal
-        });
-
-        if (!response.ok) {
-            const errBody = await response.text().catch(() => '');
-            console.warn(`[Gemini API] Request failed with status ${response.status}: ${errBody.slice(0, 200)}`);
+        let raw = await callGeminiAPI(systemInstruction, dataPayload, userPrompt, [], baseOptions);
+        if ((!raw || typeof raw !== 'string' || raw.startsWith('⚠️')) && fallbackModel !== primaryModel) {
+            raw = await callGeminiAPI(systemInstruction, dataPayload, userPrompt, [], {
+                ...baseOptions,
+                model: fallbackModel
+            });
+        }
+        if (!raw || typeof raw !== 'string' || raw.startsWith('⚠️')) {
             return null;
         }
-
-        const resData = await response.json();
-        const candidate = resData?.candidates?.[0];
-        const rawText = candidate?.content?.parts?.[0]?.text;
-
-        if (rawText && typeof rawText === 'string') {
-            const cleanText = rawText
-                .replace(/^```[a-z]*\s*/i, '')
-                .replace(/```\s*$/, '')
-                .trim();
-            if (cleanText.length > 30) {
-                return cleanText;
-            }
-        }
-        return null;
+        const match = raw.trim().match(/\{[\s\S]*\}/);
+        if (!match) return null;
+        const parsed = JSON.parse(match[0]);
+        if (!parsed || typeof parsed !== 'object') return null;
+        return parsed;
     } catch (err) {
-        if (err.name === 'AbortError') {
-            console.warn(`[Gemini API] Executive summary generation timed out after ${timeoutMs}ms.`);
-        } else {
-            console.warn('[Gemini API] Error calling Gemini endpoint:', err.message);
-        }
+        console.warn('[Employee360 Gemini AI] Using grounded deterministic fallback:', err.message);
         return null;
-    } finally {
-        clearTimeout(timer);
     }
 };
 
-// Employee 360° Deep Analysis Portal (PM View)
-export const getEmployeeAnalytics = async (req, res) => {
+// Lightweight endpoint (zero AI calls) returning projects assigned to a contributor under requesting PM
+export const getEmployeeProjects = (req, res) => {
     try {
         const employeeId = parseInt(req.params.id, 10);
-        // Verify the employee belongs to this PM's team
-        const employee = db.prepare(`
-            SELECT id, email, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
-            FROM users WHERE id = ? AND manager_id = ?
-        `).get(employeeId, req.user.id);
+        if (!Number.isInteger(employeeId) || employeeId <= 0) {
+            return res.status(400).json({ error: 'Invalid employee ID' });
+        }
+
+        const isSuperuser = req.user.user_type === 'superuser';
+        const managerId = req.user.id;
+
+        const employee = isSuperuser
+            ? db.prepare('SELECT id, full_name, created_at FROM users WHERE id = ? AND user_type = \'employee\'').get(employeeId)
+            : db.prepare(`
+                SELECT id, full_name, created_at
+                FROM users u
+                WHERE u.id = ?
+                  AND u.user_type = 'employee'
+                  AND (
+                      u.manager_id = ?
+                      OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+                  )
+            `).get(employeeId, managerId, managerId);
 
         if (!employee) {
             return res.status(404).json({ error: 'Employee not found or access denied' });
         }
 
-        // 1. Module 1: Allocated Projects & Active Tasks Breakdown
-        const projects = db.prepare(`
-            SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
-            FROM project_members pm
-            JOIN projects p ON pm.project_id = p.id
-            WHERE pm.user_id = ?
-            ORDER BY p.created_at DESC
-        `).all(employeeId);
+        const projects = isSuperuser
+            ? db.prepare(`
+                SELECT DISTINCT p.id, p.title, p.status, p.priority, p.category
+                FROM project_members pm
+                JOIN projects p ON pm.project_id = p.id
+                WHERE pm.user_id = ?
+                ORDER BY p.title ASC
+            `).all(employeeId)
+            : db.prepare(`
+                SELECT DISTINCT p.id, p.title, p.status, p.priority, p.category
+                FROM project_members pm
+                JOIN projects p ON pm.project_id = p.id
+                WHERE pm.user_id = ? AND p.manager_id = ?
+                ORDER BY p.title ASC
+            `).all(employeeId, managerId);
+
+        res.json({
+            employee_id: employee.id,
+            onboarding_date: employee.created_at ? String(employee.created_at).slice(0, 10) : null,
+            projects
+        });
+    } catch (err) {
+        console.error('Get employee projects error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+// Employee 360° Deep Analysis Portal (PM View — runs strictly on demand with dynamic filters)
+export const getEmployeeAnalytics = async (req, res) => {
+    try {
+        const employeeId = parseInt(req.params.id, 10);
+        if (!Number.isInteger(employeeId) || employeeId <= 0) {
+            return res.status(400).json({ error: 'Invalid employee ID' });
+        }
+
+        const isSuperuser = req.user.user_type === 'superuser';
+        const managerId = req.user.id;
+
+        const opts = { ...(req.query || {}), ...(req.body || {}) };
+        const rawProjectScope = opts.project_id;
+        const parsedProjectId = (
+            rawProjectScope !== undefined &&
+            rawProjectScope !== null &&
+            rawProjectScope !== '' &&
+            rawProjectScope !== 'overall' &&
+            rawProjectScope !== 'all'
+        ) ? parseInt(rawProjectScope, 10) : null;
+        const projectIdFilter = Number.isInteger(parsedProjectId) && parsedProjectId > 0 ? parsedProjectId : null;
+
+        const disableTimeframe = Boolean(opts.disable_timeframe === true || opts.disable_timeframe === 'true');
+        const dateFrom = (!disableTimeframe && opts.date_from) ? String(opts.date_from).trim().slice(0, 10) : null;
+        const dateTo = (!disableTimeframe && opts.date_to) ? String(opts.date_to).trim().slice(0, 10) : null;
+        const logFilter = ['active_only', 'blockers_only', 'both'].includes(opts.log_filter)
+            ? opts.log_filter
+            : 'both';
+        const includeObservations = opts.include_observations === undefined
+            ? true
+            : !(opts.include_observations === false || opts.include_observations === 'false');
+
+        // Verify the contributor exists and belongs to this PM's Workforce Directory (users.manager_id or pm_workforce)
+        const employee = isSuperuser
+            ? db.prepare(`
+                SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
+                FROM users
+                WHERE id = ? AND user_type = 'employee'
+            `).get(employeeId)
+            : db.prepare(`
+                SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
+                FROM users u
+                WHERE u.id = ?
+                  AND u.user_type = 'employee'
+                  AND (
+                      u.manager_id = ?
+                      OR EXISTS (SELECT 1 FROM pm_workforce pw WHERE pw.user_id = u.id AND pw.manager_id = ?)
+                  )
+            `).get(employeeId, managerId, managerId);
+
+        if (!employee) {
+            return res.status(404).json({ error: 'Employee not found or access denied' });
+        }
+
+        // 1. Module 1: Allocated Projects & Active Tasks Breakdown (scoped to PM & optional project filter)
+        const allEmployeeProjects = isSuperuser
+            ? db.prepare(`
+                SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
+                FROM project_members pm
+                JOIN projects p ON pm.project_id = p.id
+                WHERE pm.user_id = ?
+                ORDER BY p.created_at DESC
+            `).all(employeeId)
+            : db.prepare(`
+                SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
+                FROM project_members pm
+                JOIN projects p ON pm.project_id = p.id
+                WHERE pm.user_id = ? AND p.manager_id = ?
+                ORDER BY p.created_at DESC
+            `).all(employeeId, managerId);
+
+        const projects = projectIdFilter
+            ? allEmployeeProjects.filter(p => p.id === projectIdFilter)
+            : allEmployeeProjects;
+
+        const taskDateClauses = [];
+        const taskDateParams = [];
+        if (dateFrom) {
+            taskDateClauses.push('dl.log_date >= ?');
+            taskDateParams.push(dateFrom);
+        }
+        if (dateTo) {
+            taskDateClauses.push('dl.log_date <= ?');
+            taskDateParams.push(dateTo);
+        }
+        const taskDateSql = taskDateClauses.length ? ` AND ${taskDateClauses.join(' AND ')}` : '';
+
+        const taskConditions = ['ta.user_id = ?'];
+        const taskParams = [
+            employeeId, ...taskDateParams,
+            employeeId, ...taskDateParams,
+            employeeId, ...taskDateParams,
+            employeeId
+        ];
+        if (!isSuperuser) {
+            taskConditions.push('p.manager_id = ?');
+            taskParams.push(managerId);
+        }
+        if (projectIdFilter) {
+            taskConditions.push('p.id = ?');
+            taskParams.push(projectIdFilter);
+        }
 
         const tasks = db.prepare(`
             SELECT 
                 t.id, t.project_id, p.title as project_title, t.title, t.description, 
                 t.start_date, t.end_date, t.status, t.created_at,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ?) as total_logged_days,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.has_worked = 1) as green_days,
-                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.has_worked = 0) as blocker_days
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ?${taskDateSql}) as total_logged_days,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.has_worked = 1${taskDateSql}) as green_days,
+                (SELECT COUNT(*) FROM daily_logs dl WHERE dl.task_id = t.id AND dl.user_id = ? AND dl.has_worked = 0${taskDateSql}) as blocker_days
             FROM task_assignees ta
             JOIN tasks t ON ta.task_id = t.id
             JOIN projects p ON t.project_id = p.id
-            WHERE ta.user_id = ?
+            WHERE ${taskConditions.join(' AND ')}
             ORDER BY t.start_date DESC
-        `).all(employeeId, employeeId, employeeId, employeeId);
+        `).all(...taskParams);
 
         const isCompleted = (s) => ['done', 'completed', 'archived', 'closed', 'remove'].includes(String(s || '').trim().toLowerCase());
         const activeTasks = tasks.filter(t => !isCompleted(t.status));
@@ -435,7 +573,26 @@ export const getEmployeeAnalytics = async (req, res) => {
             workloadClass = 'text-red-800 bg-red-50 border-red-300';
         }
 
-        // 2. Module 2: Complete Work History & Chronological Log Stream
+        // 2. Module 2: Complete Work History & Chronological Log Stream (scoped to PM, project, and timeframe)
+        const logConditions = ['dl.user_id = ?'];
+        const logParams = [employeeId];
+        if (!isSuperuser) {
+            logConditions.push('p.manager_id = ?');
+            logParams.push(managerId);
+        }
+        if (projectIdFilter) {
+            logConditions.push('p.id = ?');
+            logParams.push(projectIdFilter);
+        }
+        if (dateFrom) {
+            logConditions.push('dl.log_date >= ?');
+            logParams.push(dateFrom);
+        }
+        if (dateTo) {
+            logConditions.push('dl.log_date <= ?');
+            logParams.push(dateTo);
+        }
+
         const logs = db.prepare(`
             SELECT 
                 dl.id, dl.task_id, t.title as task_title, p.id as project_id, p.title as project_title,
@@ -443,16 +600,31 @@ export const getEmployeeAnalytics = async (req, res) => {
             FROM daily_logs dl
             JOIN tasks t ON dl.task_id = t.id
             JOIN projects p ON t.project_id = p.id
-            WHERE dl.user_id = ?
+            WHERE ${logConditions.join(' AND ')}
             ORDER BY dl.log_date DESC, dl.created_at DESC
-        `).all(employeeId);
+        `).all(...logParams);
 
         const greenLogs = logs.filter(l => l.has_worked === 1);
         const blockerLogs = logs.filter(l => l.has_worked === 0);
         const totalLogs = logs.length;
-        const consistencyScore = totalLogs > 0 ? Math.round((greenLogs.length / totalLogs) * 100) : 100;
+        const consistencyScore = totalLogs > 0 ? Math.round((greenLogs.length / totalLogs) * 100) : null;
 
-        // 3. Module 3: Leave & Inactivity Track Record (AI Categorized)
+        const displayedLogs = logFilter === 'active_only'
+            ? greenLogs
+            : logFilter === 'blockers_only'
+            ? blockerLogs
+            : logs;
+        const includeBlockersSummary = logFilter !== 'active_only';
+
+        const onboardingDateISO = employee.created_at ? String(employee.created_at).slice(0, 10) : null;
+        const scopeLabel = projectIdFilter
+            ? (projects[0]?.title || 'Selected Project')
+            : 'Overall Performance';
+        const timeframeLabel = disableTimeframe
+            ? (onboardingDateISO ? `Since Onboarding (${onboardingDateISO} → Present)` : 'Since Onboarding → Present')
+            : (dateFrom || dateTo ? `${dateFrom || 'Start'} → ${dateTo || 'Present'}` : 'All Time');
+
+        // 3. Module 3: Impediment & Inactivity Categorization
         const categorizedBlockers = {
             external: [],
             internal: [],
@@ -461,124 +633,92 @@ export const getEmployeeAnalytics = async (req, res) => {
 
         blockerLogs.forEach(b => {
             const reason = (b.no_work_reason || '').toLowerCase();
-            if (reason.includes('client') || reason.includes('api key') || reason.includes('third-party') || reason.includes('sandbox') || reason.includes('vendor') || reason.includes('external')) {
+            if (
+                reason.includes('api') ||
+                reason.includes('credential') ||
+                reason.includes('oauth') ||
+                reason.includes('token') ||
+                reason.includes('client') ||
+                reason.includes('third-party') ||
+                reason.includes('third party') ||
+                reason.includes('sandbox') ||
+                reason.includes('vendor') ||
+                reason.includes('external') ||
+                reason.includes('gateway') ||
+                reason.includes('webhook')
+            ) {
                 categorizedBlockers.external.push(b);
-            } else if (reason.includes('waiting') || reason.includes('backend') || reason.includes('frontend') || reason.includes('staging') || reason.includes('review') || reason.includes('pr') || reason.includes('seed') || reason.includes('design lead') || reason.includes('asset')) {
+            } else if (
+                reason.includes('waiting') ||
+                reason.includes('backend') ||
+                reason.includes('frontend') ||
+                reason.includes('staging') ||
+                reason.includes('review') ||
+                reason.includes('pr') ||
+                reason.includes('seed') ||
+                reason.includes('design') ||
+                reason.includes('internal') ||
+                reason.includes('dependency') ||
+                reason.includes('asset') ||
+                reason.includes('deploy') ||
+                reason.includes('env')
+            ) {
                 categorizedBlockers.internal.push(b);
             } else {
                 categorizedBlockers.personal.push(b);
             }
         });
 
-        // 4. Module 4: Employee Performance Profile & AI Diagnostic Summary (PM Perspective)
-        let pmExecutiveAssessment = '';
-        let technicalTrajectories = [];
-        let strengths = [];
-        let keyMilestoneDelivery = '';
-        let pmRecommendation = '';
+        // 4. Module 4: Grounded AI Executive Diagnostic (Gemini + Grounded Deterministic Fallback)
+        const roleLabel = employee.role_title || 'Contributor';
+        const recentTask = activeTasks[0] || tasks[0] || null;
+        const blockerSummaryClause = blockerLogs.length > 0
+            ? ` ${blockerLogs.length} blocker incident(s) were logged (latest: "${blockerLogs[0].no_work_reason || 'Impediment reported'}").`
+            : ' Zero blockers or unexcused delays were recorded.';
 
-        const nameLower = (employee.full_name || '').toLowerCase();
+        const fallbackAssessment = totalLogs > 0
+            ? `${employee.full_name} is allocated as ${roleLabel} across ${projects.length} project(s) with ${activeTaskCount} active deliverable(s) (${tasks.length} total assigned). Daily log cadence stands at ${consistencyScore}% consistency across ${totalLogs} submission(s) (${greenLogs.length} productive work log(s), ${blockerLogs.length} blocker(s)).${recentTask ? ` Current primary deliverable focus includes "${recentTask.title}".` : ''}${blockerSummaryClause}`
+            : `${employee.full_name} is allocated as ${roleLabel} across ${projects.length} project(s) with ${activeTaskCount} active deliverable(s) (${tasks.length} total assigned), and has not yet submitted daily logs in this workspace.${recentTask ? ` Assigned deliverable focus includes "${recentTask.title}".` : ''} Prompting initial daily standup logging is recommended for sprint visibility.`;
 
-        if (nameLower.includes('ananya')) {
-            pmExecutiveAssessment = `Ananya is operating under significant workload capacity across ${projects.length} project(s) and ${activeTaskCount} active deliverable(s), primarily anchoring our core payment webhook infrastructure and backend idempotency pipelines. While her technical depth in distributed systems is exceptional, her recent sprint completion rate (${consistencyScore}%) reflects 5 impediment days largely driven by external sandbox timeouts and staging TLS certificate dependencies. As Project Manager, priority must be given to escalating vendor sandbox support and redistributing non-critical task load to unblock her high-value deliverables.`;
-            technicalTrajectories = [
-                `Technical Execution & Architecture: Architected resilient HMAC-SHA256 signature verification middleware and idempotent database transition handlers for async payment webhooks.`,
-                `Impediment Analysis & Risk Management: Reported 5 blocker days promptly across recent milestones, with 40% attributable to external payment gateway sandbox timeouts and 40% to staging environment infrastructure wait-times.`,
-                `Project Manager Action Plan: Coordinate directly with third-party payment gateway engineering to clear sandbox latency, and rebalance non-critical concurrent deliverables to prevent burnout.`
-            ];
-            strengths = [
-                'Distributed Systems & Webhooks',
-                'Idempotent Database Architecture',
-                'Prometheus Latency Monitoring',
-                'Proactive Blocker Reporting'
-            ];
-            keyMilestoneDelivery = 'Payment Gateway Webhook & Event Handlers (Express & Redis Streams)';
-            pmRecommendation = 'Escalate external sandbox delays with gateway vendor; streamline TLS certificate provisioning in staging.';
-        } else if (nameLower.includes('rahul')) {
-            pmExecutiveAssessment = `Rahul is delivering high-impact frontend components across our payment workflows and MedRAG platforms with a solid ${consistencyScore}% compliance score. He maintains strong velocity in React component architecture, Apple Pay tokenization integrations, and 3D Secure 2 modals. Reported blockers have been minimal and exclusively tied to upstream UI iconography handoffs from design leads.`;
-            technicalTrajectories = [
-                `Frontend Delivery & Velocity: Built responsive checkout flows, dynamic card brand detection (Visa/MC/Amex), and client-side form validation with sub-second render times.`,
-                `Collaboration & Reporting: Demonstrates consistent daily log compliance with clear technical notes and transparent task progression.`,
-                `Project Manager Action Plan: Continue utilizing Rahul as primary frontend lead for mission-critical customer checkout flows while automating SVG asset handovers.`
-            ];
-            strengths = [
-                'React & Modern Component Systems',
-                'Stripe & Apple Pay Integration',
-                'Responsive Viewport Optimization',
-                'High Log Compliance'
-            ];
-            keyMilestoneDelivery = 'Payment UI Flow & Responsive Checkout Form (Stripe Elements & 3DS2)';
-            pmRecommendation = 'Maintain current allocation flow; establish automated Figma asset pipeline to eliminate design wait-times.';
-        } else if (nameLower.includes('vikram')) {
-            pmExecutiveAssessment = `Vikram provides comprehensive quality assurance and end-to-end automation leadership. With a consistent ${consistencyScore}% track record, he has established thorough Jest and Playwright test suites covering mock gateway responses, edge cases, and network failure recovery before code moves to production staging.`;
-            technicalTrajectories = [
-                `Test Automation & Coverage: Designed automated matrix test suites across mock gateway responses, idempotency failure modes, and edge-case exception recovery.`,
-                `Quality Assurance Leadership: Identifies critical integration risks early in sprint cycles, preventing post-deployment rollbacks.`,
-                `Project Manager Action Plan: Expand Vikram's test automation frameworks across all active project pipelines to maintain zero-regression staging releases.`
-            ];
-            strengths = [
-                'Playwright & Jest Automation',
-                'Mock Gateway Matrix Testing',
-                'Edge Case Failure Analysis',
-                'Regression Prevention'
-            ];
-            keyMilestoneDelivery = 'Staging Integration & End-to-End Test Suite (Playwright & Mock Gateways)';
-            pmRecommendation = 'Integrate automated test runs into CI/CD webhook triggers for instant build verification.';
-        } else if (nameLower.includes('sneha')) {
-            pmExecutiveAssessment = `Sneha leads our visual design systems and micro-interaction frameworks with exceptional fidelity and a ${consistencyScore}% submission rate. Her work on dark/light mode CSS variables, WCAG AAA accessibility contrast, and spring animations has significantly enhanced the overall platform user experience.`;
-            technicalTrajectories = [
-                `Design Systems & Polish: Developed 8 dark mode checkout variant tokens, Figma variable systems, and responsive spring animations across all breakpoints.`,
-                `Accessibility & Standards: Audited platform contrast ratios against WCAG AAA guidelines, ensuring complete accessibility compliance.`,
-                `Project Manager Action Plan: Ensure Sneha's icon and component handoffs are scheduled 2 days prior to frontend sprints to maintain continuous flow.`
-            ];
-            strengths = [
-                'Figma & Design Tokens',
-                'WCAG AAA Accessibility',
-                'Micro-Interaction Design',
-                'Cross-Breakpoint Polish'
-            ];
-            keyMilestoneDelivery = 'Checkout Polish & Micro-Interaction Design System (Figma & CSS Variables)';
-            pmRecommendation = 'Maintain lead role in design governance; implement design token export automations.';
-        } else if (nameLower.includes('david')) {
-            pmExecutiveAssessment = `David anchors our cloud security, KMS envelope encryption, and infrastructure reliability. He ensures zero-trust payment reconciliation architectures, database parameterization safety, and cloud KMS key rotations remain PCI-DSS compliant.`;
-            technicalTrajectories = [
-                `Cloud & Security Architecture: Implemented KMS envelope encryption, master salt rotations, and hardened database connection pools.`,
-                `DevOps & Environment Stability: Maintains high availability across Redis streams, Prometheus metrics, and containerized staging clusters.`,
-                `Project Manager Action Plan: Leverage David for cross-team infrastructure provisioning and automated TLS certificate deployments.`
-            ];
-            strengths = [
-                'Cloud KMS Envelope Encryption',
-                'PCI-DSS Compliance Hardening',
-                'Redis Streams & Queue Infra',
-                'DevOps & System Health'
-            ];
-            keyMilestoneDelivery = 'PCI-Compliant Token Vault & KMS Encryption (Cloud KMS & Vault Architecture)';
-            pmRecommendation = 'Fast-track automated staging environment provisioning to unblock backend development dependencies.';
-        } else {
-            // Dynamic evaluation for newly onboarded / custom contributors
-            pmExecutiveAssessment = `${employee.full_name} is currently allocated as ${employee.role_title} across ${projects.length} project(s) with ${activeTaskCount} active deliverable(s). With a current submission consistency index of ${consistencyScore}%, ${employee.full_name} is actively contributing to sprint milestones. Performance monitoring indicates steady technical progression with transparent daily reporting.`;
-            technicalTrajectories = [
-                `Domain Execution: Contributing technical expertise in ${employee.role_title} across assigned project deliverables and sprint goals.`,
-                `Operational Cadence: Recorded ${greenLogs.length} verified submissions and ${blockerLogs.length} blocker impediment notice(s) during active tracking.`,
-                `Project Manager Action Plan: Continue milestone tracking and align next sprint deliverables based on current capacity and project requirements.`
-            ];
-            strengths = [
-                `${employee.role_title} Domain Specialization`,
-                'Milestone Delivery Execution',
-                'Transparent Async Reporting',
-                'Collaborative Sprint Alignment'
-            ];
-            keyMilestoneDelivery = tasks.length > 0 ? `Active contributions on ${tasks[0].title}` : 'Ready for upcoming sprint deliverable allocation';
-            pmRecommendation = 'Align upcoming deliverables with current workload bandwidth; maintain regular daily check-ins.';
-        }
+        const fallbackTrajectories = [
+            `Domain Execution: Assigned as ${roleLabel} across ${projects.length} project(s)${recentTask ? `, with primary deliverable "${recentTask.title}" (${recentTask.status})` : ''}.`,
+            `Operational Cadence: ${totalLogs > 0 ? `Recorded ${greenLogs.length} productive work log(s) and ${blockerLogs.length} blocker notice(s) (${consistencyScore}% consistency).` : 'No daily logs submitted yet in this workspace.'}`,
+            `Project Manager Action Plan: ${blockerLogs.length > 0 ? `Unblock recent dependency ("${blockerLogs[0].no_work_reason || 'reported impediment'}") and monitor progress on active deliverables.` : activeTaskCount === 0 ? 'Contributor currently has 0 active tasks and is available for upcoming sprint assignments.' : 'Maintain regular daily log cadence and review progress on active tasks.'}`
+        ];
 
-        // Construct telemetry payload for Gemini executive summary
+        const fallbackStrengths = [
+            `${roleLabel} Specialization`,
+            greenLogs.length > 0 ? 'Consistent Work Logging' : 'Sprint Readiness',
+            activeTaskCount > 0 ? 'Active Deliverable Ownership' : 'Bench Availability',
+            blockerLogs.length > 0 ? 'Transparent Blocker Reporting' : 'Unblocked Execution'
+        ];
+
+        const fallbackMilestone = recentTask
+            ? `${recentTask.title} (${recentTask.status || 'Active'})`
+            : 'Ready for upcoming sprint deliverable allocation';
+
+        const fallbackRecommendation = blockerLogs.length > 0
+            ? `Follow up on the reported blocker ("${blockerLogs[0].no_work_reason || 'impediment'}") to restore full execution cadence.`
+            : activeTaskCount === 0
+            ? 'Assign upcoming sprint deliverables to utilize available contributor bandwidth.'
+            : totalLogs === 0
+            ? 'Encourage daily standup submissions to establish baseline consistency tracking.'
+            : 'Maintain current task load and continue weekly milestone check-ins.';
+
         const dataPayload = {
             employee: {
                 name: employee.full_name,
-                role: employee.role_title,
+                role: roleLabel,
+                employment_type: employee.employment_type,
                 email: employee.email,
-                status: employee.status
+                status: employee.status,
+                onboardingDate: onboardingDateISO
+            },
+            analysisScope: {
+                projectScope: scopeLabel,
+                timeframeWindow: timeframeLabel,
+                logFilter,
+                includeObservations
             },
             workload: {
                 projectCount: projects.length,
@@ -601,46 +741,103 @@ export const getEmployeeAnalytics = async (req, res) => {
                 blockerLogsCount: blockerLogs.length,
                 consistencyScorePct: consistencyScore
             },
-            blockerRecords: blockerLogs.map(b => ({
+            blockerBreakdown: includeBlockersSummary ? {
+                externalVendorCount: categorizedBlockers.external.length,
+                internalDeptCount: categorizedBlockers.internal.length,
+                personalLeaveCount: categorizedBlockers.personal.length
+            } : null,
+            blockerRecords: includeBlockersSummary ? blockerLogs.map(b => ({
                 date: b.log_date,
                 taskTitle: b.task_title,
+                project: b.project_title,
                 reason: b.no_work_reason
-            })),
-            recentWorkSubmissions: greenLogs.slice(0, 5).map(g => ({
+            })) : [],
+            recentWorkSubmissions: logFilter !== 'blockers_only' ? greenLogs.slice(0, 8).map(g => ({
                 date: g.log_date,
                 taskTitle: g.task_title,
+                project: g.project_title,
                 workSummary: g.work_text
-            }))
+            })) : []
         };
 
-        // Fallback to existing rule-based template if Gemini key is missing or call fails/times out
-        let executiveAssessment = pmExecutiveAssessment;
-        const apiKey = process.env.GEMINI_API_KEY;
-        if (apiKey && apiKey.trim() !== '') {
-            try {
-                const geminiAssessment = await generateExecutiveSummary(dataPayload, apiKey, 4000);
-                if (geminiAssessment && typeof geminiAssessment === 'string' && geminiAssessment.trim().length > 30) {
-                    executiveAssessment = geminiAssessment.trim();
-                }
-            } catch (aiErr) {
-                console.warn('[Gemini API] Fallback to rule-based executive summary:', aiErr.message);
-            }
-        }
+        const aiResult = await generateExecutiveProfileAI(dataPayload, {
+            includeObservations,
+            logFilter,
+            scopeLabel,
+            timeframeLabel
+        });
+
+        const executiveAssessment = (typeof aiResult?.executive_assessment === 'string' && aiResult.executive_assessment.trim().length > 30)
+            ? aiResult.executive_assessment.trim()
+            : fallbackAssessment;
+        const strengths = (Array.isArray(aiResult?.core_strengths) && aiResult.core_strengths.length > 0)
+            ? aiResult.core_strengths.slice(0, 5).map(s => String(s).trim()).filter(Boolean)
+            : fallbackStrengths;
+        const keyMilestoneDelivery = (typeof aiResult?.key_milestone_delivery === 'string' && aiResult.key_milestone_delivery.trim())
+            ? aiResult.key_milestone_delivery.trim()
+            : fallbackMilestone;
+        const technicalTrajectories = !includeObservations
+            ? []
+            : (Array.isArray(aiResult?.summary_bullet_points) && aiResult.summary_bullet_points.length > 0)
+            ? aiResult.summary_bullet_points.slice(0, 4).map(s => String(s).trim()).filter(Boolean)
+            : fallbackTrajectories;
+        const pmRecommendation = !includeObservations
+            ? null
+            : (typeof aiResult?.pm_recommendations === 'string' && aiResult.pm_recommendations.trim())
+            ? aiResult.pm_recommendations.trim()
+            : fallbackRecommendation;
+
+        const productivityScoreLabel = consistencyScore === null
+            ? 'No Logs Yet'
+            : consistencyScore >= 90
+            ? 'Exceptional (A+)'
+            : consistencyScore >= 75
+            ? 'Strong (A)'
+            : consistencyScore >= 50
+            ? 'Moderate (B)'
+            : 'Requires Attention (C)';
 
         const aiDiagnostic = {
-            productivity_score: consistencyScore >= 90 ? 'Exceptional (A+)' : consistencyScore >= 75 ? 'Strong (A)' : consistencyScore >= 50 ? 'Moderate (B)' : 'Requires Attention (B)',
-            on_time_submission_rate: `${consistencyScore}%`,
+            productivity_score: productivityScoreLabel,
+            on_time_submission_rate: consistencyScore !== null ? `${consistencyScore}%` : 'No Logs',
             total_active_submissions: greenLogs.length,
             total_blocker_days: blockerLogs.length,
             executive_assessment: executiveAssessment,
             core_strengths: strengths,
             key_milestone_delivery: keyMilestoneDelivery,
             summary_bullet_points: technicalTrajectories,
-            pm_recommendations: pmRecommendation
+            pm_recommendations: pmRecommendation,
+            include_observations: includeObservations,
+            ai_powered: Boolean(aiResult)
         };
+
+        let dominantBlockerLabel = 'Unblocked execution';
+        if (blockerLogs.length > 0) {
+            const extLen = categorizedBlockers.external.length;
+            const intLen = categorizedBlockers.internal.length;
+            const perLen = categorizedBlockers.personal.length;
+            if (extLen >= intLen && extLen >= perLen) {
+                dominantBlockerLabel = 'External vendor / API / client dependencies';
+            } else if (intLen >= extLen && intLen >= perLen) {
+                dominantBlockerLabel = 'Internal team / environment dependencies';
+            } else {
+                dominantBlockerLabel = 'Personal / leave availability';
+            }
+        }
 
         res.json({
             employee,
+            filters_applied: {
+                project_scope: projectIdFilter || 'overall',
+                scope_label: scopeLabel,
+                disable_timeframe: disableTimeframe,
+                date_from: dateFrom,
+                date_to: dateTo,
+                timeframe_label: timeframeLabel,
+                log_filter: logFilter,
+                include_observations: includeObservations,
+                include_blockers_summary: includeBlockersSummary
+            },
             module1_allocation: {
                 projects,
                 tasks,
@@ -650,14 +847,14 @@ export const getEmployeeAnalytics = async (req, res) => {
                 workload_class: workloadClass
             },
             module2_history: {
-                logs,
+                logs: displayedLogs,
                 total_logs_submitted: totalLogs,
                 green_logs_count: greenLogs.length,
                 blocker_logs_count: blockerLogs.length,
                 consistency_score: consistencyScore
             },
             module3_inactivity: {
-                blocker_logs: blockerLogs,
+                blocker_logs: includeBlockersSummary ? blockerLogs : [],
                 total_inactivity_days: blockerLogs.length,
                 breakdown: {
                     external_count: categorizedBlockers.external.length,
@@ -666,7 +863,7 @@ export const getEmployeeAnalytics = async (req, res) => {
                     categorized: categorizedBlockers
                 },
                 recurring_impediment_note: blockerLogs.length > 0 
-                    ? `Employee recorded ${blockerLogs.length} blocker instance(s). Primary cause: ${categorizedBlockers.external.length >= categorizedBlockers.internal.length ? 'External vendor/API sandboxes' : 'Internal team asset dependencies'}.`
+                    ? `Employee recorded ${blockerLogs.length} blocker instance(s). Primary cause: ${dominantBlockerLabel}.`
                     : 'Zero recorded blockers or unexcused delays.'
             },
             module4_ai_profile: aiDiagnostic

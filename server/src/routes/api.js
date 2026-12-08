@@ -1,6 +1,6 @@
 import express from 'express';
 import { login, getMe, listAllUsers, checkRole, changePassword, setPermanentPassword } from '../controllers/authController.js';
-import { createEmployee, getEmployees, getOrganizationContributorPool, assignContributorToPM, updateEmployee, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
+import { createEmployee, getEmployees, getOrganizationContributorPool, assignContributorToPM, updateEmployee, getEmployeeProjects, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
 import { createProject, getProjects, getProjectById, createTask, getMyTasks, addProjectMember, updateProject, deleteProject, removeProjectMember, getProjectTasks, getAllProjectsTasks, createWorkspaceTask, updateWorkspaceTask, syncWorkspaceTasks, importProjectTasks, deleteProjectTasks, deleteWorkspaceTask, getProjectDocs, createProjectDoc, deleteProjectDoc } from '../controllers/projectController.js';
 import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getActiveBlockers, parseVoiceStandup } from '../controllers/dailyLogController.js';
 import { generateSummary } from '../controllers/aiController.js';
@@ -39,7 +39,9 @@ router.post('/employees/assign', authenticateToken, requirePM, assignContributor
 router.put('/employees/:id', authenticateToken, requirePM, updateEmployee);
 router.get('/employees/my/warnings', authenticateToken, getMyWarnings);
 router.post('/employees/:id/warnings', authenticateToken, requirePM, sendWarning);
+router.get('/employees/:id/projects', authenticateToken, requirePM, getEmployeeProjects);
 router.get('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);
+router.post('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);
 router.delete('/employees/:id', authenticateToken, requirePM, deleteEmployee);
 
 // --- Superuser Operations ---

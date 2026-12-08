@@ -195,8 +195,8 @@ ${executiveSummary}
 ${accomplishments.map(a => `### ${a.theme} (${a.impact})\n${a.description}\n*Contributors: ${(a.contributors || []).join(', ')}*`).join('\n\n')}
 
 ## 4. Impediments & MTTR Analysis
-${reportData.blocker_analysis?.summary}
-- **Average MTTR:** ${reportData.blocker_analysis?.avg_mttr_hours}
+${triageSummary || reportData.blocker_analysis?.summary}
+${(riskMitigation || reportData.blocker_analysis?.risk_mitigation) ? `**Risk Mitigation:** ${riskMitigation || reportData.blocker_analysis?.risk_mitigation}\n` : ''}- **Average MTTR:** ${reportData.blocker_analysis?.avg_mttr_hours}
 - **Active Blockers:** ${reportData.blocker_analysis?.active_count} | **Resolved:** ${reportData.blocker_analysis?.resolved_count}
 
 ## 5. Sprint Retrospective
@@ -278,6 +278,39 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
   }
 
   const { metadata, kpis, discipline_allocation = [], calendar_matrix_snapshot, blocker_analysis } = reportData;
+  const matrixDates = calendar_matrix_snapshot?.dates || [];
+  const healthColorKey = metadata?.health_index?.color || 'emerald';
+  const healthTone = {
+    red: {
+      pill: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/25',
+      dot: 'bg-rose-500',
+      text: 'text-rose-600 dark:text-rose-400',
+      printText: 'text-rose-700',
+    },
+    amber: {
+      pill: 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/25',
+      dot: 'bg-amber-500',
+      text: 'text-amber-600 dark:text-amber-400',
+      printText: 'text-amber-700',
+    },
+    blue: {
+      pill: 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/25',
+      dot: 'bg-blue-500',
+      text: 'text-blue-600 dark:text-blue-400',
+      printText: 'text-blue-700',
+    },
+    emerald: {
+      pill: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+      dot: 'bg-emerald-500',
+      text: 'text-emerald-600 dark:text-emerald-400',
+      printText: 'text-emerald-700',
+    },
+  }[healthColorKey] || {
+    pill: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20',
+    dot: 'bg-emerald-500',
+    text: 'text-emerald-600 dark:text-emerald-400',
+    printText: 'text-emerald-700',
+  };
 
   return createPortal(
     <div className="fixed inset-0 z-[99999] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-y-auto no-print-backdrop">
@@ -348,8 +381,8 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
                 </span>
                 
                 {/* Health Status KPI Badge - clearly isolated, elevated, and un-overlapped */}
-                <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 whitespace-nowrap flex items-center gap-1.5 shadow-sm">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full border whitespace-nowrap flex items-center gap-1.5 shadow-sm ${healthTone.pill}`}>
+                  <span className={`w-1.5 h-1.5 rounded-full animate-pulse ${healthTone.dot}`} />
                   <span>{metadata?.health_index?.score}% Health</span>
                 </span>
                 
@@ -531,7 +564,7 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
                     <span className="text-[10px] uppercase font-bold text-slate-500 dark:text-slate-400 tracking-wider">
                       Sprint Health
                     </span>
-                    <div className="text-3xl font-black text-emerald-600 dark:text-emerald-400">
+                    <div className={`text-3xl font-black ${healthTone.text}`}>
                       {metadata?.health_index?.score}%
                     </div>
                   </div>
@@ -732,48 +765,67 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
                       <table className="w-full text-left border-collapse">
                         <thead>
                           <tr className="border-b border-slate-200 dark:border-slate-700">
-                            <th className="py-1 px-2 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">
+                            <th className="py-1 px-2 text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase sticky left-0 bg-white dark:bg-slate-800 z-10">
                               Contributor
                             </th>
-                            {calendar_matrix_snapshot?.dates?.slice(-10).map((d) => (
-                              <th key={d} className="py-1 px-1 text-[9px] font-mono text-center text-slate-400">
+                            {matrixDates.map((d) => (
+                              <th key={d} className="py-1 px-1 text-[9px] font-mono text-center text-slate-400 whitespace-nowrap" title={d}>
                                 {d.slice(5)}
                               </th>
                             ))}
-                            <th className="py-1 px-2 text-[10px] font-bold text-right text-slate-500 dark:text-slate-400 uppercase">
+                            <th className="py-1 px-2 text-[10px] font-bold text-right text-slate-500 dark:text-slate-400 uppercase sticky right-0 bg-white dark:bg-slate-800 z-10">
                               Score
                             </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                          {calendar_matrix_snapshot?.contributors?.map((c) => (
-                            <tr key={c.user_id}>
-                              <td className="py-2 px-2 text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                                {c.full_name}
-                                <span className="block text-[9px] font-normal text-slate-400">{c.role_title}</span>
-                              </td>
-                              {calendar_matrix_snapshot?.dates?.slice(-10).map((d) => {
-                                const status = c.days?.[d] || 'neutral';
-                                return (
-                                  <td key={d} className="py-2 px-1 text-center">
-                                    <span
-                                      className={`inline-block w-3.5 h-3.5 rounded-full ${
-                                        status === 'productive'
-                                          ? 'bg-emerald-500 shadow-sm shadow-emerald-500/30'
-                                          : status === 'blocker'
-                                          ? 'bg-red-500 shadow-sm shadow-red-500/30'
-                                          : 'bg-slate-200 dark:bg-slate-700'
-                                      }`}
-                                      title={`${c.full_name} on ${d}: ${status}`}
-                                    />
-                                  </td>
-                                );
-                              })}
-                              <td className="py-2 px-2 text-xs font-bold text-right text-emerald-600 dark:text-emerald-400">
-                                {c.compliance_score}%
-                              </td>
-                            </tr>
-                          ))}
+                          {calendar_matrix_snapshot?.contributors?.map((c) => {
+                            const hasLogs = (c.total_logs ?? 0) > 0 && c.compliance_score !== null && c.compliance_score !== undefined;
+                            const scoreColor = !hasLogs
+                              ? 'text-slate-400 dark:text-slate-500'
+                              : c.compliance_score >= 80
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : c.compliance_score >= 50
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-rose-600 dark:text-rose-400';
+
+                            return (
+                              <tr key={c.user_id}>
+                                <td className="py-2 px-2 text-xs font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap sticky left-0 bg-white dark:bg-slate-800 z-10">
+                                  {c.full_name}
+                                  <span className="block text-[9px] font-normal text-slate-400">{c.role_title}</span>
+                                </td>
+                                {matrixDates.map((d) => {
+                                  const status = c.days?.[d] || 'neutral';
+                                  const statusLabel = status === 'productive'
+                                    ? 'Productive Work Logged'
+                                    : status === 'blocker'
+                                    ? 'Blocker Impediment'
+                                    : 'No Log';
+                                  return (
+                                    <td key={d} className="py-2 px-1 text-center">
+                                      <span
+                                        className={`inline-block w-3 h-3 rounded-full ${
+                                          status === 'productive'
+                                            ? 'bg-emerald-500 shadow-sm shadow-emerald-500/30'
+                                            : status === 'blocker'
+                                            ? 'bg-red-500 shadow-sm shadow-red-500/30'
+                                            : 'bg-slate-200 dark:bg-slate-700'
+                                        }`}
+                                        title={`${c.full_name} on ${d}: ${statusLabel}`}
+                                      />
+                                    </td>
+                                  );
+                                })}
+                                <td
+                                  className={`py-2 px-2 text-xs font-bold text-right whitespace-nowrap sticky right-0 bg-white dark:bg-slate-800 z-10 ${scoreColor}`}
+                                  title={hasLogs ? `${c.productive_days} productive / ${c.total_logs} logged` : 'No daily logs submitted yet'}
+                                >
+                                  {hasLogs ? `${c.compliance_score}%` : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
@@ -1346,7 +1398,7 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
                   </p>
                 </div>
                 <div className="text-right border-l-2 border-slate-300 pl-4">
-                  <div className="text-3xl font-black text-emerald-700">{metadata?.health_index?.score}%</div>
+                  <div className={`text-3xl font-black ${healthTone.printText}`}>{metadata?.health_index?.score}%</div>
                   <div className="text-xs font-bold text-slate-800">{metadata?.health_index?.label}</div>
                 </div>
               </div>
@@ -1394,15 +1446,35 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
                 </span>
                 <h2 className="text-2xl font-black text-slate-900 mt-1">Delivery Cadence &amp; Attendance Audit</h2>
               </div>
-              <div className="my-4">
-                <h4 className="text-xs font-bold text-slate-700 mb-2">Engineering Discipline Breakdown</h4>
-                <div className="space-y-2">
-                  {discipline_allocation.map((item, idx) => (
-                    <div key={idx} className="flex justify-between text-xs border-b border-slate-100 py-1">
-                      <span className="font-semibold">{item.discipline}</span>
-                      <span>{item.percentage}% ({item.task_count} tasks)</span>
-                    </div>
-                  ))}
+              <div className="grid grid-cols-2 gap-6 my-4">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-700 mb-2">Milestone Velocity ({kpis?.completion_velocity_pct}% Shipped)</h4>
+                  <p className="text-xs text-slate-600 mb-3">
+                    Completed: {kpis?.completed_tasks} • In Progress: {kpis?.in_progress_tasks} • Backlog: {kpis?.backlog_tasks}
+                  </p>
+                  <h4 className="text-xs font-bold text-slate-700 mb-2">Engineering Discipline Breakdown</h4>
+                  <div className="space-y-2">
+                    {discipline_allocation.map((item, idx) => (
+                      <div key={idx} className="flex justify-between text-xs border-b border-slate-100 py-1">
+                        <span className="font-semibold">{item.discipline}</span>
+                        <span>{item.percentage}% ({item.task_count} tasks)</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-700 mb-2">Contributor Attendance &amp; Compliance</h4>
+                  <div className="space-y-1.5">
+                    {(calendar_matrix_snapshot?.contributors || []).map((c) => {
+                      const hasLogs = (c.total_logs ?? 0) > 0 && c.compliance_score !== null && c.compliance_score !== undefined;
+                      return (
+                        <div key={c.user_id} className="flex justify-between text-xs border-b border-slate-100 py-1">
+                          <span className="font-semibold">{c.full_name} ({c.productive_days || 0}P / {c.blocker_days || 0}B)</span>
+                          <span>{hasLogs ? `${c.compliance_score}%` : 'No logs'}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1453,9 +1525,9 @@ ${retrospective.action_items?.map(i => `- ${i}`).join('\n')}
               </div>
               <div className="my-4 p-3 border border-slate-300 rounded">
                 <h4 className="text-xs font-bold text-slate-800 mb-1">Triage Summary</h4>
-                <p className="text-xs text-slate-700">{blocker_analysis?.summary}</p>
-                {blocker_analysis?.risk_mitigation && (
-                  <p className="text-xs text-amber-800 font-semibold mt-2">Guidance: {blocker_analysis.risk_mitigation}</p>
+                <p className="text-xs text-slate-700">{triageSummary || blocker_analysis?.summary}</p>
+                {(riskMitigation || blocker_analysis?.risk_mitigation) && (
+                  <p className="text-xs text-amber-800 font-semibold mt-2">Guidance: {riskMitigation || blocker_analysis?.risk_mitigation}</p>
                 )}
               </div>
             </div>

@@ -149,41 +149,55 @@ export const generateExecutiveReport = async (req, res) => {
         const sprintDates = getDatesInRange(dateFrom, dateTo);
         const displaySprintWindow = sprintLabel || (dateFrom === '2026-09-23' && dateTo === '2026-10-07' ? '23 Sept 2026 — 07 Oct 2026' : `${dateFrom} to ${dateTo}`);
 
-        // 2. Fetch Team Members Roster
+        // 2. Fetch Team Members Roster (contributors only; PMs excluded from contributor attendance roster unless they logged work)
         let members = [];
         if (!isFleet) {
             members = db.prepare(`
-                SELECT DISTINCT u.id, u.full_name, u.role_title, u.email, u.avatar_url, u.employment_type
+                SELECT DISTINCT u.id, u.full_name, u.role_title, u.email, u.avatar_url, u.employment_type, u.user_type
                 FROM project_members pm
                 JOIN users u ON pm.user_id = u.id
-                WHERE pm.project_id = ?
+                WHERE pm.project_id = ? AND u.user_type = 'employee'
                 ORDER BY u.full_name ASC
             `).all(targetProjectId);
         } else {
             members = db.prepare(`
-                SELECT DISTINCT u.id, u.full_name, u.role_title, u.email, u.avatar_url, u.employment_type
+                SELECT DISTINCT u.id, u.full_name, u.role_title, u.email, u.avatar_url, u.employment_type, u.user_type
                 FROM users u
-                WHERE u.manager_id = ? OR u.id IN (
+                WHERE u.user_type = 'employee' AND (u.manager_id = ? OR u.id IN (
                     SELECT pm.user_id FROM project_members pm
                     JOIN projects p ON pm.project_id = p.id
                     WHERE p.manager_id = ?
-                )
+                ))
                 ORDER BY u.full_name ASC
             `).all(pmId, pmId);
         }
 
+        const memberRoleMap = new Map(
+            members.map(m => [String(m.full_name || '').trim().toLowerCase(), m.role_title || ''])
+        );
+
         // 3. Query Planned Deliverables & Tasks for Active Sprint
         let tasks = [];
         if (Array.isArray(activeTasksPayload) && activeTasksPayload.length > 0) {
-            tasks = activeTasksPayload.map((t, idx) => ({
-                id: t.id || `sprint-task-${idx + 1}`,
-                title: t.task || t.title || t.description || 'Sprint Deliverable',
-                status: t.status || 'To Do',
-                priority: t.priority || 'Medium',
-                type: t.type || 'Task',
-                assignees: t.assignee || t.assignees || (Array.isArray(t.assignees) ? t.assignees.join(', ') : 'Unassigned'),
-                assignee_roles: t.role || t.assignee_roles || ''
-            }));
+            tasks = activeTasksPayload.map((t, idx) => {
+                const rawAssignees = t.assignee || t.assignees || (Array.isArray(t.assignees) ? t.assignees.join(', ') : 'Unassigned');
+                const assigneeStr = Array.isArray(rawAssignees) ? rawAssignees.join(', ') : String(rawAssignees || 'Unassigned');
+                const explicitRoles = t.role || t.assignee_roles || '';
+                const derivedRoles = explicitRoles || assigneeStr
+                    .split(',')
+                    .map(n => memberRoleMap.get(n.trim().toLowerCase()) || '')
+                    .filter(Boolean)
+                    .join(', ');
+                return {
+                    id: t.id || `sprint-task-${idx + 1}`,
+                    title: t.task || t.title || t.description || 'Sprint Deliverable',
+                    status: t.status || 'To Do',
+                    priority: t.priority || 'Medium',
+                    type: t.type || 'Task',
+                    assignees: assigneeStr,
+                    assignee_roles: derivedRoles
+                };
+            });
         } else if (!isFleet) {
             tasks = db.prepare(`
                 SELECT t.*, 
@@ -296,15 +310,29 @@ export const generateExecutiveReport = async (req, res) => {
             const category = categorizeBlocker(b.no_work_reason);
             rootCauseCounts[category] = (rootCauseCounts[category] || 0) + 1;
 
-            // Check if there is a subsequent productive log for this task/user
-            const subsequentLog = db.prepare(`
-                SELECT dl.log_date, dl.created_at, dl.work_text
-                FROM daily_logs dl
-                WHERE (dl.task_id = ? OR dl.user_id = ?) AND dl.has_worked = 1
-                  AND (dl.log_date > ? OR (dl.log_date = ? AND dl.created_at > ?))
-                ORDER BY dl.log_date ASC, dl.created_at ASC
-                LIMIT 1
-            `).get(b.task_id, b.user_id, b.log_date, b.log_date, b.created_at);
+            // Check if there is a subsequent productive log for this task/user within scope
+            const subsequentLog = !isFleet
+                ? db.prepare(`
+                    SELECT dl.log_date, dl.created_at, dl.work_text
+                    FROM daily_logs dl
+                    JOIN tasks t2 ON dl.task_id = t2.id
+                    WHERE t2.project_id = ?
+                      AND (dl.task_id = ? OR dl.user_id = ?) AND dl.has_worked = 1
+                      AND (dl.log_date > ? OR (dl.log_date = ? AND dl.created_at > ?))
+                    ORDER BY dl.log_date ASC, dl.created_at ASC
+                    LIMIT 1
+                `).get(targetProjectId, b.task_id, b.user_id, b.log_date, b.log_date, b.created_at)
+                : db.prepare(`
+                    SELECT dl.log_date, dl.created_at, dl.work_text
+                    FROM daily_logs dl
+                    JOIN tasks t2 ON dl.task_id = t2.id
+                    JOIN projects p2 ON t2.project_id = p2.id
+                    WHERE p2.manager_id = ?
+                      AND (dl.task_id = ? OR dl.user_id = ?) AND dl.has_worked = 1
+                      AND (dl.log_date > ? OR (dl.log_date = ? AND dl.created_at > ?))
+                    ORDER BY dl.log_date ASC, dl.created_at ASC
+                    LIMIT 1
+                `).get(pmId, b.task_id, b.user_id, b.log_date, b.log_date, b.created_at);
 
             let isResolved = false;
             let resolutionTimeHours = null;
@@ -383,12 +411,22 @@ export const generateExecutiveReport = async (req, res) => {
         }
 
         // 7. Visual Calendar Matrix Heatmap Snapshot
-        // Create an exact day-by-day status matrix across contributors
-        const activeContributors = members.length > 0 ? members : Array.from(new Set(logs.map(l => l.employee_name))).map((name, i) => ({
-            id: i + 1,
-            full_name: name,
-            role_title: logs.find(l => l.employee_name === name)?.employee_role || 'Contributor'
-        }));
+        // Create an exact day-by-day status matrix across contributors (plus any extra contributor who logged work)
+        const contributorMap = new Map();
+        members.forEach(m => {
+            contributorMap.set(m.id, m);
+        });
+        logs.forEach(l => {
+            if (!contributorMap.has(l.user_id)) {
+                contributorMap.set(l.user_id, {
+                    id: l.user_id,
+                    full_name: l.employee_name,
+                    role_title: l.employee_role || 'Contributor',
+                    avatar_url: l.avatar_url || null
+                });
+            }
+        });
+        const activeContributors = Array.from(contributorMap.values());
 
         const matrixSnapshot = activeContributors.map(c => {
             const memberLogs = logs.filter(l => l.user_id === c.id || l.employee_name === c.full_name);
@@ -412,9 +450,10 @@ export const generateExecutiveReport = async (req, res) => {
                 full_name: c.full_name,
                 role_title: c.role_title,
                 avatar_url: c.avatar_url,
+                total_logs: memberLogs.length,
                 productive_days: productiveDaysCount,
                 blocker_days: blockerDaysCount,
-                compliance_score: memberLogs.length > 0 ? Math.round((productiveDaysCount / memberLogs.length) * 100) : 100,
+                compliance_score: memberLogs.length > 0 ? Math.round((productiveDaysCount / memberLogs.length) * 100) : null,
                 days: daysMap
             };
         });
@@ -588,12 +627,21 @@ Output strictly valid JSON (no markdown fences, no conversational preamble) matc
 
                 const userPrompt = `Synthesize this raw sprint data into an elaborative, boardroom-ready executive report. Project: ${project.title}, Active Sprint Window: ${displaySprintWindow}, Health Index: ${healthScore}%. Note: Ground narrative strictly in the active sprint dates (${displaySprintWindow}) and the provided active sprint deliverables and daily logs. Deliver strictly valid JSON.`;
 
-                // Try gemini-3.6-flash, fallback to gemini-3.5-flash
-                const geminiPromise = callGeminiAPI(systemPrompt, groundingData, userPrompt);
-                const aiRaw = await Promise.race([
-                    geminiPromise,
-                    new Promise((_, reject) => setTimeout(() => reject(new Error('Gemini API timeout')), 18000))
-                ]);
+                const primaryModel = process.env.GEMINI_REPORT_MODEL || 'gemini-3-flash-preview';
+                const fallbackModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+                const reportOptions = {
+                    model: primaryModel,
+                    maxOutputTokens: 2500,
+                    responseMimeType: 'application/json',
+                    timeoutMs: 22000
+                };
+                let aiRaw = await callGeminiAPI(systemPrompt, groundingData, userPrompt, [], reportOptions);
+                if ((!aiRaw || typeof aiRaw !== 'string' || aiRaw.startsWith('⚠️')) && fallbackModel !== primaryModel) {
+                    aiRaw = await callGeminiAPI(systemPrompt, groundingData, userPrompt, [], {
+                        ...reportOptions,
+                        model: fallbackModel
+                    });
+                }
 
                 if (aiRaw && typeof aiRaw === 'string' && !aiRaw.startsWith('⚠️')) {
                     let cleaned = aiRaw.trim();

@@ -65,7 +65,14 @@ export function generateExecutiveDeckPDF(reportData, customData = {}) {
     doc.text(`Sprint Window: ${sprintWindow} (${activeDays} Days)  |  Delivery Lead: ${deliveryLead}`, 14, 22);
 
     // Health pill on right
-    doc.setFillColor(16, 185, 129); // emerald-500
+    const healthRgbMap = {
+      red: [225, 29, 72],
+      amber: [217, 119, 6],
+      blue: [37, 99, 235],
+      emerald: [16, 185, 129]
+    };
+    const healthRgb = healthRgbMap[metadata?.health_index?.color] || [16, 185, 129];
+    doc.setFillColor(healthRgb[0], healthRgb[1], healthRgb[2]);
     doc.roundedRect(pw - 58, 5.5, 44, 15, 2, 2, 'F');
     doc.setTextColor(255, 255, 255);
     doc.setFont('helvetica', 'bold');
@@ -210,10 +217,19 @@ export function generateExecutiveDeckPDF(reportData, customData = {}) {
     doc.setTextColor(100, 116, 139);
     doc.text(c.role_title || 'Engineer', 146, attY + 4);
 
+    const hasLogs = (c.total_logs ?? 0) > 0 && c.compliance_score !== null && c.compliance_score !== undefined;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
-    doc.setTextColor(16, 185, 129);
-    doc.text(`${c.compliance_score || 100}% Compliance`, pw - 20, attY + 2, { align: 'right' });
+    if (!hasLogs) {
+      doc.setTextColor(148, 163, 184);
+      doc.text('No Logs', pw - 20, attY + 2, { align: 'right' });
+    } else {
+      const score = c.compliance_score;
+      if (score >= 80) doc.setTextColor(16, 185, 129);
+      else if (score >= 50) doc.setTextColor(217, 119, 6);
+      else doc.setTextColor(225, 29, 72);
+      doc.text(`${score}% Compliance`, pw - 20, attY + 2, { align: 'right' });
+    }
 
     doc.setDrawColor(241, 245, 249);
     doc.line(146, attY + 7, pw - 20, attY + 7);

@@ -5,7 +5,7 @@ import db from '../db/database.js';
  * Uses process.env.GEMINI_API_KEY with 25s timeout and graceful fallbacks.
  * The API key is NEVER exposed to the client.
  */
-export const callGeminiAPI = async (systemInstruction, contextData, userMessage, history = []) => {
+export const callGeminiAPI = async (systemInstruction, contextData, userMessage, history = [], options = {}) => {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || typeof apiKey !== 'string' || apiKey.trim() === '') {
         return "⚠️ Gemini API key is not configured on the server. Please set GEMINI_API_KEY in server/.env.";
@@ -46,10 +46,18 @@ export const callGeminiAPI = async (systemInstruction, contextData, userMessage,
     });
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 25000);
+    const timeoutMs = Number(options.timeoutMs) || 25000;
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-        const modelName = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+        const modelName = options.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
+        const generationConfig = {
+            temperature: options.temperature ?? 0.4,
+            maxOutputTokens: Number(options.maxOutputTokens) || 1200
+        };
+        if (options.responseMimeType) {
+            generationConfig.responseMimeType = options.responseMimeType;
+        }
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
         const response = await fetch(url, {
             method: 'POST',
@@ -61,10 +69,7 @@ export const callGeminiAPI = async (systemInstruction, contextData, userMessage,
                     parts: [{ text: fullSystemInstruction }]
                 },
                 contents,
-                generationConfig: {
-                    temperature: 0.4,
-                    maxOutputTokens: 1200
-                }
+                generationConfig
             }),
             signal: controller.signal
         });
