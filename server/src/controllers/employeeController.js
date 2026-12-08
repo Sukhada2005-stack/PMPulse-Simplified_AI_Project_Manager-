@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
 import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 import { callGeminiAPI } from './copilotController.js';
+import { sendContributorCredentialsEmail } from '../utils/mailer.js';
 
 const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/;
 
@@ -110,7 +111,7 @@ export const assignContributorToPM = (req, res) => {
 };
 
 // Create new employee (PM only)
-export const createEmployee = (req, res) => {
+export const createEmployee = async (req, res) => {
     try {
         const {
             full_name,
@@ -121,6 +122,7 @@ export const createEmployee = (req, res) => {
             employment_type,
             dob,
             gmail_id,
+            login_url,
         } = req.body;
 
         const cleanName = String(full_name || '').trim();
@@ -139,9 +141,9 @@ export const createEmployee = (req, res) => {
             return res.status(400).json({ error: 'Date of Birth must be a valid date (YYYY-MM-DD)' });
         }
 
-        if (!GMAIL_ALPHANUM_REGEX.test(cleanGmail)) {
+        if (!/^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(cleanGmail)) {
             return res.status(400).json({
-                error: 'Personal GmailId must be alphanumeric (e.g. maya.chen99@gmail.com)',
+                error: 'Personal GmailId must be a valid email address (e.g. maya.chen99@gmail.com)',
             });
         }
 
@@ -180,9 +182,9 @@ export const createEmployee = (req, res) => {
 
         const stmt = db.prepare(`
             INSERT INTO users (email, gmail_id, password_hash, full_name, dob, role_title, employment_type, user_type, status, avatar_url, manager_id, is_first_login)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'employee', 'active', ?, ?, 0)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'employee', 'active', ?, ?, 1)
         `);
-        const result = stmt.run(cleanEmail, cleanGmail, password_hash, cleanName, cleanDob, cleanRoleTitle, empType, avatar, req.user.id);
+        const result = stmt.run(cleanEmail, cleanGmail.toLowerCase(), password_hash, cleanName, cleanDob, cleanRoleTitle, empType, avatar, req.user.id);
         const newEmployeeId = result.lastInsertRowid;
 
         // Link to requesting PM in pm_workforce
@@ -198,6 +200,21 @@ export const createEmployee = (req, res) => {
             SELECT id, email, gmail_id, full_name, dob, role_title, employment_type, salary, user_type, status, avatar_url, created_at 
             FROM users WHERE id = ?
         `).get(newEmployeeId);
+
+        const resolvedLoginUrl = String(
+            process.env.APP_LOGIN_URL ||
+            process.env.FRONTEND_URL ||
+            login_url ||
+            'http://72.61.250.112:10050'
+        ).trim().replace(/\/+$/, '');
+
+        const mailResult = await sendContributorCredentialsEmail({
+            to: newUser.gmail_id,
+            fullName: newUser.full_name,
+            workEmail: newUser.email,
+            temporaryPassword: password,
+            loginUrl: resolvedLoginUrl,
+        });
 
         recordAuditLog({
             actor: req.user,
@@ -220,11 +237,16 @@ export const createEmployee = (req, res) => {
                 role: newUser.role_title,
                 employment_type: newUser.employment_type,
                 status: newUser.status,
+                credentials_emailed: Boolean(mailResult?.sent),
             },
             managerId: req.user.id,
         });
 
-        res.status(201).json({ message: 'Employee profile created successfully', employee: newUser });
+        res.status(201).json({
+            message: 'Employee profile created successfully',
+            employee: newUser,
+            mail: mailResult,
+        });
     } catch (err) {
         console.error('Create employee error:', err);
         res.status(500).json({ error: err.message });
@@ -998,7 +1020,7 @@ export const updateEmployee = (req, res) => {
     }
 };
 
-// Remove employee from PM's Workforce Directory (and from system only if not linked elsewhere)
+// Remove contributor strictly from requesting PM's Workforce Directory (organization record stays intact for Superuser & future projects)
 export const deleteEmployee = (req, res) => {
     try {
         const employeeId = parseInt(req.params.id, 10);
@@ -1022,28 +1044,29 @@ export const deleteEmployee = (req, res) => {
             return res.status(403).json({ error: 'Cannot remove a non-employee user' });
         }
 
-        const removeEmployee = db.transaction(() => {
+        const removeEmployeeFromPMWorkspace = db.transaction(() => {
             db.prepare('DELETE FROM pm_workforce WHERE manager_id = ? AND user_id = ?').run(managerId, employeeId);
 
-            // Clean up PM-scoped assignments and project memberships
-            db.prepare('DELETE FROM daily_logs WHERE user_id = ? AND manager_id = ?').run(employeeId, managerId);
+            // Clean up only this PM's scoped assignments, logs, and project memberships
+            db.prepare(`
+                DELETE FROM daily_logs
+                WHERE user_id = ?
+                  AND (manager_id = ? OR task_id IN (SELECT id FROM tasks WHERE manager_id = ?))
+            `).run(employeeId, managerId, managerId);
             db.prepare('DELETE FROM task_assignees WHERE user_id = ? AND task_id IN (SELECT id FROM tasks WHERE manager_id = ?)').run(employeeId, managerId);
             db.prepare('DELETE FROM project_members WHERE user_id = ? AND project_id IN (SELECT id FROM projects WHERE manager_id = ?)').run(employeeId, managerId);
 
-            const remainingPM = db.prepare('SELECT manager_id FROM pm_workforce WHERE user_id = ? LIMIT 1').get(employeeId);
-            if (remainingPM) {
-                if (employee.manager_id === managerId) {
-                    db.prepare('UPDATE users SET manager_id = ? WHERE id = ?').run(remainingPM.manager_id, employeeId);
-                }
-            } else {
-                db.prepare('DELETE FROM daily_logs WHERE user_id = ?').run(employeeId);
-                db.prepare('DELETE FROM task_assignees WHERE user_id = ?').run(employeeId);
-                db.prepare('DELETE FROM project_members WHERE user_id = ?').run(employeeId);
-                db.prepare('DELETE FROM users WHERE id = ?').run(employeeId);
+            // Reassign primary manager_id to another linked PM or clear to NULL — never delete from users
+            if (employee.manager_id === managerId) {
+                const remainingPM = db.prepare('SELECT manager_id FROM pm_workforce WHERE user_id = ? LIMIT 1').get(employeeId);
+                db.prepare('UPDATE users SET manager_id = ? WHERE id = ?').run(
+                    remainingPM ? remainingPM.manager_id : null,
+                    employeeId
+                );
             }
         });
 
-        removeEmployee();
+        removeEmployeeFromPMWorkspace();
 
         recordAuditLog({
             actor: req.user,

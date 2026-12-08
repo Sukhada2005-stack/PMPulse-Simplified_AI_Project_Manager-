@@ -114,7 +114,8 @@ export const api = {
     update: (id, data) => request(`/organization-workforce/${id}`, {
       method: 'PUT',
       body: JSON.stringify(data)
-    })
+    }),
+    remove: (id) => request(`/organization-workforce/${id}`, { method: 'DELETE' })
   },
   auditLogs: {
     getAll: (params = {}) => {

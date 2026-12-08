@@ -127,6 +127,8 @@ export function buildAuditEventSummary({
       return `${resolvedActor} added ${resolvedMember} to the Organization Workforce directory.`;
     case 'WORKFORCE_UPDATED':
       return buildFieldChangeSummary(resolvedActor, 'workforce member', resolvedMember, changes);
+    case 'WORKFORCE_REMOVED':
+      return `${resolvedActor} permanently removed ${resolvedMember} from the organization workforce.`;
     case 'CONTRIBUTOR_ONBOARDED':
       return `${resolvedActor} onboarded new contributor ${resolvedMember} into their Workforce Directory.`;
     case 'CONTRIBUTOR_ASSIGNED':

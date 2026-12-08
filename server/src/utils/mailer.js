@@ -86,13 +86,14 @@ function buildTransportConfig() {
     };
 }
 
-export function buildPMCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl }) {
-    const subject = 'Action Required: Your PMPulse Project Manager Account Credentials';
-
+/**
+ * Build subject, plain-text, and HTML body for workspace onboarding credentials emails.
+ */
+function buildCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl, subject, introLine }) {
     const text = [
         `Dear ${fullName},`,
         '',
-        'Your Project Manager account has been created on PMPulse. To access your Project Manager dashboard, please log in immediately using the initial credentials provided below:',
+        introLine,
         '',
         `1. Workplace Email ID: ${workEmail}`,
         `2. Temporary Password: ${temporaryPassword}`,
@@ -109,7 +110,7 @@ export function buildPMCredentialsEmail({ fullName, workEmail, temporaryPassword
     const html = `
 <div style="font-family: Arial, Helvetica, sans-serif; color: #1e293b; line-height: 1.6; max-width: 620px;">
   <p>Dear ${escapeHtml(fullName)},</p>
-  <p>Your Project Manager account has been created on PMPulse. To access your Project Manager dashboard, please log in immediately using the initial credentials provided below:</p>
+  <p>${escapeHtml(introLine)}</p>
   <ol style="padding-left: 20px;">
     <li><strong>Workplace Email ID:</strong> ${escapeHtml(workEmail)}</li>
     <li><strong>Temporary Password:</strong> <code>${escapeHtml(temporaryPassword)}</code></li>
@@ -123,11 +124,29 @@ export function buildPMCredentialsEmail({ fullName, workEmail, temporaryPassword
     return { subject, text, html };
 }
 
-/**
- * Send initial credentials email to a newly provisioned Project Manager's personal GmailId.
- * Returns { sent: boolean, recipient, messageId?, reason? } without throwing so DB creation stays intact.
- */
-export async function sendPMCredentialsEmail({ to, fullName, workEmail, temporaryPassword, loginUrl }) {
+export function buildPMCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl }) {
+    return buildCredentialsEmail({
+        fullName,
+        workEmail,
+        temporaryPassword,
+        loginUrl,
+        subject: 'Action Required: Your PMPulse Project Manager Account Credentials',
+        introLine: 'Your Project Manager account has been created on PMPulse. To access your Project Manager dashboard, please log in immediately using the initial credentials provided below:',
+    });
+}
+
+export function buildContributorCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl }) {
+    return buildCredentialsEmail({
+        fullName,
+        workEmail,
+        temporaryPassword,
+        loginUrl,
+        subject: "Action Required: Your PMPulse Contributor's Workspace Account Credentials",
+        introLine: "Your Contributor's account has been created on PMPulse. To access your Contributor's dashboard, please log in immediately using the initial credentials provided below:",
+    });
+}
+
+async function sendCredentialsEmail({ to, roleLabel, emailContent }) {
     const recipient = String(to || '').trim();
     if (!recipient) {
         return { sent: false, recipient: null, reason: 'No personal GmailId provided.' };
@@ -136,7 +155,7 @@ export async function sendPMCredentialsEmail({ to, fullName, workEmail, temporar
     const transportConfig = buildTransportConfig();
     if (!transportConfig) {
         const reason = 'SMTP credentials are not configured on the server (set SMTP_USER/SMTP_PASS or GMAIL_USER/GMAIL_APP_PASSWORD in server/.env).';
-        console.warn(`[Mailer] Skipping PM credentials email to ${recipient}: ${reason}`);
+        console.warn(`[Mailer] Skipping ${roleLabel} credentials email to ${recipient}: ${reason}`);
         return { sent: false, skipped: true, recipient, reason };
     }
 
@@ -145,33 +164,50 @@ export async function sendPMCredentialsEmail({ to, fullName, workEmail, temporar
             ? nodemailer.createTransport(transportConfig.url)
             : nodemailer.createTransport(transportConfig.options);
 
-        const { subject, text, html } = buildPMCredentialsEmail({
-            fullName,
-            workEmail,
-            temporaryPassword,
-            loginUrl,
-        });
-
         const info = await transporter.sendMail({
             from: transportConfig.from || process.env.SMTP_USER || process.env.GMAIL_USER,
             to: recipient,
-            subject,
-            text,
-            html,
+            subject: emailContent.subject,
+            text: emailContent.text,
+            html: emailContent.html,
         });
 
-        console.log(`[Mailer] PM credentials email sent to ${recipient} (messageId=${info.messageId})`);
+        console.log(`[Mailer] ${roleLabel} credentials email sent to ${recipient} (messageId=${info.messageId})`);
         return {
             sent: true,
             recipient,
             messageId: info.messageId,
         };
     } catch (err) {
-        console.error(`[Mailer] Failed to send PM credentials email to ${recipient}:`, err);
+        console.error(`[Mailer] Failed to send ${roleLabel} credentials email to ${recipient}:`, err);
         return {
             sent: false,
             recipient,
             reason: err?.message || 'Failed to deliver email via SMTP.',
         };
     }
+}
+
+/**
+ * Send initial credentials email to a newly provisioned Project Manager's personal GmailId.
+ * Returns { sent: boolean, recipient, messageId?, reason? } without throwing so DB creation stays intact.
+ */
+export async function sendPMCredentialsEmail({ to, fullName, workEmail, temporaryPassword, loginUrl }) {
+    return sendCredentialsEmail({
+        to,
+        roleLabel: 'PM',
+        emailContent: buildPMCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl }),
+    });
+}
+
+/**
+ * Send initial credentials email to a newly provisioned Contributor's personal GmailId.
+ * Returns { sent: boolean, recipient, messageId?, reason? } without throwing so DB creation stays intact.
+ */
+export async function sendContributorCredentialsEmail({ to, fullName, workEmail, temporaryPassword, loginUrl }) {
+    return sendCredentialsEmail({
+        to,
+        roleLabel: 'Contributor',
+        emailContent: buildContributorCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl }),
+    });
 }

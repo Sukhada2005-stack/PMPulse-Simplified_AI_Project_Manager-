@@ -791,3 +791,54 @@ export const updateOrganizationEmployee = (req, res) => {
         res.status(500).json({ error: err.message });
     }
 };
+
+// Permanently delete a workforce member (Contributor or PM) from the entire organization (Superuser only)
+export const deleteOrganizationEmployee = (req, res) => {
+    try {
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isInteger(id) || id <= 0) {
+            return res.status(400).json({ error: 'Invalid workforce member ID' });
+        }
+
+        const existing = db.prepare('SELECT id, full_name, email, user_type, manager_id FROM users WHERE id = ?').get(id);
+        if (!existing) {
+            return res.status(404).json({ error: 'Workforce member not found' });
+        }
+
+        if (existing.user_type === 'superuser' || existing.id === req.user.id) {
+            return res.status(403).json({ error: 'Superuser accounts cannot be deleted here' });
+        }
+
+        db.prepare('DELETE FROM users WHERE id = ?').run(id);
+
+        const isPMTarget = existing.user_type === 'pm';
+        const actionType = isPMTarget ? 'PM_REMOVED' : 'WORKFORCE_REMOVED';
+        recordAuditLog({
+            actor: req.user,
+            actionType,
+            actionLabel: 'Removed',
+            actionCategory: 'deleted',
+            targetType: isPMTarget ? 'PM' : 'Contributor',
+            targetId: existing.id,
+            targetName: existing.full_name,
+            summary: buildAuditEventSummary({
+                actionType,
+                actor: req.user,
+                fallbackActorName: 'Superuser',
+                targetName: existing.full_name,
+                memberName: existing.full_name,
+            }),
+            details: {
+                ...(isPMTarget ? { pm_id: existing.id } : { user_id: existing.id }),
+                email: existing.email,
+                user_type: existing.user_type,
+            },
+            managerId: existing.manager_id ?? null,
+        });
+
+        res.json({ message: `"${existing.full_name}" permanently removed from the organization.` });
+    } catch (err) {
+        console.error('Delete organization employee error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};

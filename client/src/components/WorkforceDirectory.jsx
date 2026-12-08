@@ -387,23 +387,32 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
       return;
     }
 
-    if (!/^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$/.test(personalGmailId.trim())) {
-      alert('Personal GmailId must be alphanumeric (e.g., maya.chen99@gmail.com).');
+    if (!/^[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(personalGmailId.trim())) {
+      alert('Please enter a valid Personal GmailId (e.g., maya.chen99@gmail.com).');
       return;
     }
 
     setSubmitting(true);
     try {
-      await api.employees.create({
+      const resolvedLoginUrl =
+        window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
+          ? 'http://72.61.250.112:10050'
+          : window.location.origin;
+      const res = await api.employees.create({
         full_name: fullName,
         email,
         role_title: roleTitle,
         employment_type: employmentType,
         dob,
-        gmail_id: personalGmailId.trim(),
-        password
+        gmail_id: personalGmailId.trim().toLowerCase(),
+        password,
+        login_url: resolvedLoginUrl
       });
-      alert(`Employee profile for ${fullName} created successfully! Credentials generated.`);
+      if (res?.mail?.sent) {
+        alert(`Contributor profile for ${fullName} created successfully!\nCredentials emailed to ${res.mail.recipient}.`);
+      } else {
+        alert(`Contributor profile for ${fullName} created, but credentials email was not delivered (${res?.mail?.reason || 'SMTP not configured'}).`);
+      }
       setShowAddModal(false);
       setFullName('');
       setEmail('');
@@ -1341,51 +1350,54 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
       {removeTarget && createPortal(
         <div
           className="fixed inset-0 w-screen h-screen flex items-center justify-center p-4 z-[9999]"
-          style={{ background: 'rgba(9,30,66,0.65)', backdropFilter: 'blur(6px)' }}
+          style={{ background: 'rgba(2, 6, 23, 0.72)', backdropFilter: 'blur(6px)' }}
           onClick={e => e.target === e.currentTarget && setRemoveTarget(null)}
         >
           <div
-            className="w-full max-w-sm jira-card p-6 border shadow-2xl animate-fade-up"
+            className="w-full max-w-md jira-card rounded-2xl p-6 border border-slate-200 dark:border-slate-800 shadow-2xl animate-fade-up"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             {/* Header */}
-            <div className="flex items-center justify-between pb-3 border-b border-gray-100 mb-4">
-              <div className="flex items-center gap-2">
-                <div className="p-1.5 rounded bg-red-50">
-                  <UserMinus className="w-4 h-4 text-red-500" />
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-200 dark:border-slate-800 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30">
+                  <UserMinus className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                 </div>
                 <h3 className="font-bold text-sm" style={{ color: 'var(--color-text-1)' }}>
                   Remove Employee
                 </h3>
               </div>
               <button
+                type="button"
                 onClick={() => setRemoveTarget(null)}
-                className="text-gray-400 hover:text-gray-600 p-1 rounded"
+                className="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/60 p-1.5 rounded-lg transition-colors cursor-pointer"
+                aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             {/* Warning body */}
-            <div className="rounded-lg p-4 mb-5 border border-red-200" style={{ background: '#FFF5F5' }}>
+            <div className="rounded-xl p-4 mb-5 border border-rose-200 dark:border-rose-500/30 bg-rose-50/90 dark:bg-rose-950/35">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
-                <div className="text-xs" style={{ color: 'var(--color-text-2)' }}>
-                  <p className="font-bold text-red-700 mb-1">This action is irreversible.</p>
-                  <p>You are about to permanently remove&nbsp;
-                    <span className="font-bold" style={{ color: 'var(--color-text-1)' }}>{removeTarget.full_name}</span>
-                    &nbsp;from the system. All their daily logs, task assignments, and project memberships will be deleted.
+                <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 flex-shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+                  <p className="font-bold text-rose-700 dark:text-rose-400 mb-1">Remove from Workspace</p>
+                  <p>
+                    You are about to remove{' '}
+                    <span className="font-bold text-slate-900 dark:text-slate-100">{removeTarget.full_name}</span>
+                    {' '}from your Workforce Directory. Their task assignments, project memberships, and daily logs in your workspace will be removed, while their Organization Workforce record stays preserved for future projects.
                   </p>
                 </div>
               </div>
             </div>
 
             {/* Action buttons */}
-            <div className="flex justify-end gap-2">
+            <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setRemoveTarget(null)}
-                className="btn-secondary"
+                className="btn-secondary cursor-pointer"
                 disabled={removing}
               >
                 Cancel
@@ -1394,8 +1406,7 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                 type="button"
                 onClick={handleRemoveEmployee}
                 disabled={removing}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold text-white transition-all"
-                style={{ background: removing ? '#FCA5A5' : '#DC2626', border: '1px solid #DC2626' }}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 border border-rose-600 disabled:opacity-60 transition-all cursor-pointer shadow-sm"
               >
                 {removing
                   ? <RefreshCw className="w-3.5 h-3.5 animate-spin" />
