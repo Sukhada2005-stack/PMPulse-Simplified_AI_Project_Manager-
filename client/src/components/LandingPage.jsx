@@ -48,23 +48,7 @@ export default function LandingPage() {
         const res = await api.auth.setPermanentPassword(cleanEmail, password, newPassword);
         completeLogin(res.token, res.user);
       } else {
-        const response = await fetch('/api/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: cleanEmail, password })
-        });
-        const data = await response.json();
-
-        if (!response.ok) {
-          if (response.status === 401) {
-            setAuthError("Invalid email or password!");
-          } else if (response.status === 400) {
-            setAuthError(data.error || data.message || "Email and password are required.");
-          } else {
-            setAuthError(data.error || data.message || "An error occurred during login. Please try again.");
-          }
-          return; // Stop execution
-        }
+        const data = await api.auth.login(cleanEmail, password);
 
         if (data.requires_password_change) {
           setIsFirstLogin(true);
@@ -74,12 +58,12 @@ export default function LandingPage() {
       }
     } catch (err) {
       console.error("Login request failed:", err);
-      if (err.message && err.message !== 'session_expired' && err.message !== 'Failed to fetch') {
-        setAuthError(err.message);
+      if (err.message === 'Invalid email credentials' || err.message === 'Invalid password' || err.message === 'session_expired') {
+        setAuthError("Invalid email or password!");
       } else if (err.message === 'Failed to fetch') {
         setAuthError("Unable to connect to the server. Please check your network connection.");
       } else {
-        setAuthError("Invalid email or password!");
+        setAuthError(err.message || "An error occurred during login. Please try again.");
       }
     } finally {
       setAuthenticating(false);
@@ -127,7 +111,10 @@ export default function LandingPage() {
         </p>
         <div className="mt-8 relative animate-fade-up" style={{ animationDelay: '0.2s' }}>
           <button 
-            onClick={() => setShowPasswordModal(true)}
+            onClick={() => {
+              setAuthError('');
+              setShowPasswordModal(true);
+            }}
             className="px-10 py-4 rounded-xl bg-[#eeb20d] hover:bg-[#f2b50d] text-[var(--navy)] font-bold text-lg transition-all shadow-[0_8px_30px_rgba(234,179,8,0.3)] hover:shadow-[0_8px_40px_rgba(234,179,8,0.4)] flex items-center gap-3"
           >
             Login <ArrowRight className="w-5 h-5" />
@@ -295,6 +282,7 @@ export default function LandingPage() {
                   onClick={() => {
                     setShowPasswordModal(false);
                     setIsFirstLogin(false);
+                    setAuthError('');
                     setPassword('');
                     setNewPassword('');
                   }}

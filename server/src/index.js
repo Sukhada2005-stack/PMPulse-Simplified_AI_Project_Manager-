@@ -40,6 +40,21 @@ app.use((req, res, next) => {
 // Mount REST API endpoints
 app.use('/api', apiRouter);
 
+// Guarantee structured JSON responses for unknown /api routes
+app.use('/api', (req, res) => {
+    res.status(404).json({ error: `API route not found: ${req.method} ${req.originalUrl}` });
+});
+
+// Global Express JSON error middleware (handles malformed JSON bodies & uncaught route errors)
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const statusCode = err?.status || err?.statusCode || 500;
+    const message = err?.type === 'entity.parse.failed'
+        ? 'Invalid JSON request payload'
+        : (err?.message || 'Internal server error');
+    res.status(statusCode).json({ error: message });
+});
+
 // Health check endpoint
 app.get('/health', (req, res) => {
     res.json({

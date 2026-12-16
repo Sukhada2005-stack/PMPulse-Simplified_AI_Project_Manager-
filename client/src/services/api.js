@@ -13,6 +13,21 @@ function getHeaders() {
   return headers;
 }
 
+/**
+ * Safely parse a Fetch Response body without throwing SyntaxError on empty/non-JSON payloads.
+ */
+async function parseResponseBody(res) {
+  const rawText = await res.text();
+  if (!rawText || !rawText.trim()) {
+    return null;
+  }
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    return { rawText };
+  }
+}
+
 async function request(endpoint, options = {}) {
   const url = `${API_BASE}${endpoint}`;
   const config = {
@@ -25,20 +40,30 @@ async function request(endpoint, options = {}) {
 
   try {
     const res = await fetch(url, config);
-    const data = await res.json();
-    
+    const data = await parseResponseBody(res);
+
     if (res.status === 401) {
       clearAuthToken();
       if (!options.skipSessionExpired && endpoint !== '/auth/me' && endpoint !== '/auth/login' && endpoint !== '/auth/set-permanent-password') {
         window.dispatchEvent(new CustomEvent('session_expired'));
       }
-      // Throw error with server error message or session_expired
-      throw new Error(data.error || 'session_expired');
+      throw new Error(data?.error || 'session_expired');
     }
 
     if (!res.ok) {
-      throw new Error(data.error || 'Server request failed');
+      if (data?.error) {
+        throw new Error(data.error);
+      }
+      if (res.status >= 500) {
+        throw new Error('Unable to reach the backend server or server returned an empty response. Please ensure the backend service is running.');
+      }
+      throw new Error(`Server request failed (HTTP ${res.status})`);
     }
+
+    if (!data || typeof data !== 'object' || 'rawText' in data) {
+      throw new Error('Server returned an unexpected empty or non-JSON response.');
+    }
+
     return data;
   } catch (err) {
     console.error(`API Error [${endpoint}]:`, err);
