@@ -2,6 +2,7 @@ import db from '../db/database.js';
 
 export function formatActorRole(userType) {
   const norm = String(userType || '').trim().toLowerCase();
+  if (norm === 'admin') return 'Admin';
   if (norm === 'superuser') return 'Superuser';
   if (norm === 'pm') return 'PM';
   return 'Contributor';
@@ -117,6 +118,10 @@ export function buildAuditEventSummary({
   const resolvedDoc = String(docName || targetName || 'Document').trim();
 
   switch (actionType) {
+    case 'ORGANIZATION_CREATED':
+      return `${resolvedActor} created organization workspace "${targetName}".`;
+    case 'SUPERUSER_CREATED':
+      return `${resolvedActor} provisioned Superuser ${pmName} for organization "${resolvedProject}".`;
     case 'PM_CREATED':
       return `${resolvedActor} created a new Project Manager profile for ${pmName}.`;
     case 'PM_REMOVED':
@@ -209,6 +214,7 @@ export function recordAuditLog({
   summary,
   details = null,
   managerId = null,
+  organizationId = null,
 }) {
   try {
     const actorId = actor?.id ?? null;
@@ -216,6 +222,16 @@ export function recordAuditLog({
     const actorRole = formatActorRole(actor?.user_type);
     const detailsJson = details ? JSON.stringify(details) : null;
     const resolvedManagerId = managerId != null ? Number(managerId) : null;
+    let resolvedOrganizationId = organizationId != null
+      ? Number(organizationId)
+      : (actor?.organization_id != null ? Number(actor.organization_id) : null);
+
+    if (resolvedOrganizationId == null && resolvedManagerId != null) {
+      const mgrRow = db.prepare('SELECT organization_id FROM users WHERE id = ?').get(resolvedManagerId);
+      if (mgrRow?.organization_id != null) {
+        resolvedOrganizationId = Number(mgrRow.organization_id);
+      }
+    }
 
     db.prepare(`
       INSERT INTO audit_logs (
@@ -230,9 +246,10 @@ export function recordAuditLog({
         target_name,
         summary,
         details,
-        manager_id
+        manager_id,
+        organization_id
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       actorId,
       actorName,
@@ -245,7 +262,8 @@ export function recordAuditLog({
       String(targetName || 'Unknown').trim(),
       String(summary).trim(),
       detailsJson,
-      resolvedManagerId
+      resolvedManagerId,
+      resolvedOrganizationId
     );
   } catch (err) {
     console.error('Failed to record audit log entry:', err);

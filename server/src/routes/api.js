@@ -1,16 +1,17 @@
 import express from 'express';
 import { login, getMe, listAllUsers, checkRole, changePassword, setPermanentPassword } from '../controllers/authController.js';
 import { createEmployee, getEmployees, getOrganizationContributorPool, assignContributorToPM, updateEmployee, getEmployeeProjects, getEmployeeAnalytics, deleteEmployee, sendWarning, getMyWarnings } from '../controllers/employeeController.js';
-import { createProject, getProjects, getProjectById, createTask, getMyTasks, addProjectMember, updateProject, deleteProject, removeProjectMember, getProjectTasks, getAllProjectsTasks, createWorkspaceTask, updateWorkspaceTask, syncWorkspaceTasks, updateProjectSprint, importProjectTasks, deleteProjectTasks, deleteWorkspaceTask, getProjectDocs, createProjectDoc, deleteProjectDoc } from '../controllers/projectController.js';
+import { createProject, getProjects, getProjectById, createTask, getMyTasks, addProjectMember, updateProject, deleteProject, removeProjectMember, getProjectTasks, getAllProjectsTasks, createWorkspaceTask, updateWorkspaceTask, syncWorkspaceTasks, updateProjectSprint, getProjectSprintArchives, archiveProjectSprint, importProjectTasks, deleteProjectTasks, deleteWorkspaceTask, getProjectDocs, createProjectDoc, deleteProjectDoc } from '../controllers/projectController.js';
 import { submitDailyLog, getMyDailyLogs, getProjectMatrix, getFleetMatrix, getActiveBlockers, parseVoiceStandup } from '../controllers/dailyLogController.js';
 import { generateSummary } from '../controllers/aiController.js';
 import { getProjectMessages, getProjectUnreadCount, sendProjectMessage, markProjectMessagesSeen } from '../controllers/chatController.js';
 import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce, getOrganizationWorkforce, createOrganizationEmployee, updateOrganizationEmployee, deleteOrganizationEmployee } from '../controllers/superuserController.js';
+import { getOrganizations, getOrganizationDetails, createOrganizationWorkspace } from '../controllers/adminController.js';
 import { getAuditLogs } from '../controllers/auditLogController.js';
 import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '../controllers/copilotController.js';
 import { generateExecutiveReport } from '../controllers/reportController.js';
 import { getMyProfile, updateMyProfile, downloadMyResume, getUserProfileById } from '../controllers/profileController.js';
-import { authenticateToken, requirePM, requireSuperuser } from '../middleware/auth.js';
+import { authenticateToken, requirePM, requireSuperuser, requireAdmin } from '../middleware/auth.js';
 import multer from 'multer';
 
 const upload = multer({ storage: multer.memoryStorage() });
@@ -44,6 +45,11 @@ router.get('/employees/:id/analytics', authenticateToken, requirePM, getEmployee
 router.post('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);
 router.delete('/employees/:id', authenticateToken, requirePM, deleteEmployee);
 
+// --- Platform Admin Operations ---
+router.get('/admin/organizations', authenticateToken, requireAdmin, getOrganizations);
+router.get('/admin/organizations/:id', authenticateToken, requireAdmin, getOrganizationDetails);
+router.post('/admin/organizations', authenticateToken, requireAdmin, createOrganizationWorkspace);
+
 // --- Superuser Operations ---
 router.post('/pms', authenticateToken, requireSuperuser, createPM);
 router.get('/pms', authenticateToken, requireSuperuser, getPMs);
@@ -65,6 +71,8 @@ router.get('/projects/all/tasks', authenticateToken, getAllProjectsTasks);
 router.get('/projects/:id', authenticateToken, getProjectById);
 router.put('/projects/:id', authenticateToken, requirePM, updateProject);
 router.put('/projects/:id/sprint', authenticateToken, requirePM, updateProjectSprint);
+router.get('/projects/:id/sprint-archives', authenticateToken, getProjectSprintArchives);
+router.post('/projects/:id/sprint-archives', authenticateToken, requirePM, archiveProjectSprint);
 router.delete('/projects/:id', authenticateToken, requirePM, deleteProject);
 
 // --- Task Operations & Employee Feed ---

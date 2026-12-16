@@ -314,6 +314,7 @@ export const handleSuperuserCopilot = async (req, res) => {
         }
 
         const superId = req.user.id;
+        const orgId = req.user.organization_id ?? null;
         const { message, history } = req.body;
 
         if (!message || typeof message !== 'string' || message.trim() === '') {
@@ -322,22 +323,28 @@ export const handleSuperuserCopilot = async (req, res) => {
 
         // 1. Superuser Profile
         const profile = db.prepare(`
-            SELECT id, full_name, email, role_title
-            FROM users
-            WHERE id = ?
+            SELECT u.id, u.full_name, u.email, u.role_title, u.organization_id, o.name as organization_name
+            FROM users u
+            LEFT JOIN organization o ON u.organization_id = o.id
+            WHERE u.id = ?
         `).get(superId) || { id: superId, full_name: 'Superuser Admin', role_title: 'Superuser' };
 
-        // 2. All Project Managers
+        const orgClauseU = orgId != null ? ' AND u.organization_id = ?' : '';
+        const orgClauseP = orgId != null ? ' WHERE p.organization_id = ?' : '';
+        const orgClausePlain = orgId != null ? ' AND organization_id = ?' : '';
+        const orgParams = orgId != null ? [orgId] : [];
+
+        // 2. Organization Project Managers
         const pms = db.prepare(`
             SELECT u.id, u.full_name, u.email, u.role_title, u.status, u.created_at,
                    (SELECT COUNT(*) FROM projects p WHERE p.manager_id = u.id) as project_count,
                    (SELECT COUNT(*) FROM users e WHERE e.manager_id = u.id AND e.user_type = 'employee') as employee_count
             FROM users u
-            WHERE u.user_type = 'pm'
+            WHERE u.user_type = 'pm'${orgClauseU}
             ORDER BY u.full_name ASC
-        `).all();
+        `).all(...orgParams);
 
-        // 3. Fleet Projects Overview
+        // 3. Organization Fleet Projects Overview
         const fleetProjects = db.prepare(`
             SELECT p.id, p.title, p.status, p.priority, p.category, p.start_date, p.end_date,
                    u.full_name as manager_name,
@@ -345,19 +352,29 @@ export const handleSuperuserCopilot = async (req, res) => {
                    (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND LOWER(TRIM(t.status)) IN ('in progress', 'in_progress')) as active_tasks
             FROM projects p
             LEFT JOIN users u ON p.manager_id = u.id
+            ${orgClauseP}
             ORDER BY p.created_at DESC
             LIMIT 50
-        `).all();
+        `).all(...orgParams);
 
-        // 4. Aggregate Fleet Telemetry
-        const fleetStats = db.prepare(`
-            SELECT 
-                (SELECT COUNT(*) FROM users WHERE user_type = 'pm') as total_pms,
-                (SELECT COUNT(*) FROM users WHERE user_type = 'employee') as total_employees,
-                (SELECT COUNT(*) FROM projects) as total_projects,
-                (SELECT COUNT(*) FROM tasks) as total_tasks,
-                (SELECT COUNT(*) FROM daily_logs WHERE log_date >= date('now', '-7 days')) as logs_last_7_days
-        `).get();
+        // 4. Aggregate Organization Fleet Telemetry
+        const fleetStats = orgId != null
+            ? db.prepare(`
+                SELECT 
+                    (SELECT COUNT(*) FROM users WHERE user_type = 'pm' AND organization_id = ?) as total_pms,
+                    (SELECT COUNT(*) FROM users WHERE user_type = 'employee' AND organization_id = ?) as total_employees,
+                    (SELECT COUNT(*) FROM projects WHERE organization_id = ?) as total_projects,
+                    (SELECT COUNT(*) FROM tasks t JOIN projects p ON t.project_id = p.id WHERE p.organization_id = ?) as total_tasks,
+                    (SELECT COUNT(*) FROM daily_logs dl JOIN projects p ON dl.task_id IN (SELECT id FROM tasks WHERE project_id = p.id) WHERE p.organization_id = ? AND dl.log_date >= date('now', '-7 days')) as logs_last_7_days
+            `).get(orgId, orgId, orgId, orgId, orgId)
+            : db.prepare(`
+                SELECT 
+                    (SELECT COUNT(*) FROM users WHERE user_type = 'pm') as total_pms,
+                    (SELECT COUNT(*) FROM users WHERE user_type = 'employee') as total_employees,
+                    (SELECT COUNT(*) FROM projects) as total_projects,
+                    (SELECT COUNT(*) FROM tasks) as total_tasks,
+                    (SELECT COUNT(*) FROM daily_logs WHERE log_date >= date('now', '-7 days')) as logs_last_7_days
+            `).get();
 
         const contextData = {
             current_date: new Date().toISOString().split('T')[0],

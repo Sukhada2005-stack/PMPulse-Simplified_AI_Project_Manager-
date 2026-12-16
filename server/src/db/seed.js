@@ -16,7 +16,9 @@ export function seedDatabase() {
         DROP TABLE IF EXISTS employee_warnings;
         DROP TABLE IF EXISTS project_members;
         DROP TABLE IF EXISTS projects;
+        DROP TABLE IF EXISTS superusers;
         DROP TABLE IF EXISTS users;
+        DROP TABLE IF EXISTS organization;
     `);
 
     // Recreate schema
@@ -28,19 +30,46 @@ export function seedDatabase() {
 
     const defaultPasswordHash = bcrypt.hashSync('password123', 10);
 
+    // 0. Insert Platform Admin & Default Organization
+    const platformAdminHash = bcrypt.hashSync(process.env.ADMIN_PASSWORD || 'PMPulseAdmin', 10);
+    const platformAdmin = db.prepare(`
+        INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id, organization_id, is_first_login)
+        VALUES (?, ?, ?, ?, ?, 'admin', 'active', ?, NULL, NULL, 0)
+    `).run(
+        'adminUser@pulsepm.internal',
+        'adminUser@pulsepm.internal',
+        platformAdminHash,
+        'Platform Administrator',
+        'Platform Admin',
+        'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?w=150&auto=format&fit=crop&q=80'
+    );
+
+    const defaultOrg = db.prepare(`
+        INSERT INTO organization (name, primary_domains, data_residency, company_size, status, created_by)
+        VALUES (?, ?, ?, ?, 'active', ?)
+    `).run(
+        'Acube AI Workspace',
+        '@pulsepm.internal',
+        'India / Mumbai (ap-south-1)',
+        '51-200 employees',
+        platformAdmin.lastInsertRowid
+    );
+    const defaultOrgId = defaultOrg.lastInsertRowid;
+
     // 1. Insert Users (PM and Team)
     const insertUser = db.prepare(`
-        INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id, organization_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const superuserPasswordHash = bcrypt.hashSync('PulsePM@2005', 10);
     const adminSuperuserPasswordHash = bcrypt.hashSync('PulsePM@2026', 10);
 
     const su = db.prepare(`
-        INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id, is_first_login)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id, organization_id, is_first_login)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
+        'sukhadabhalerao2005@gmail.com',
         'sukhadabhalerao2005@gmail.com',
         superuserPasswordHash,
         'Sukhada Bhalerao',
@@ -49,13 +78,15 @@ export function seedDatabase() {
         'active',
         'https://images.unsplash.com/photo-1573497019940-1c28c88b4f3e?w=150&auto=format&fit=crop&q=80',
         null,
+        defaultOrgId,
         0
     );
 
     const su2 = db.prepare(`
-        INSERT INTO users (email, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id, is_first_login)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, user_type, status, avatar_url, manager_id, organization_id, is_first_login)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
+        'admin@pulsepm.internal',
         'admin@pulsepm.internal',
         adminSuperuserPasswordHash,
         'Admin Superuser',
@@ -64,8 +95,16 @@ export function seedDatabase() {
         'active',
         'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
         null,
+        defaultOrgId,
         0
     );
+
+    const insertSuperuserMeta = db.prepare(`
+        INSERT INTO superusers (organization_id, user_id, full_name, gmail_id, contact, designation, workspace_email)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    insertSuperuserMeta.run(defaultOrgId, su.lastInsertRowid, 'Sukhada Bhalerao', 'sukhadabhalerao2005@gmail.com', '+91-9876543210', 'System Superuser', 'sukhadabhalerao2005@gmail.com');
+    insertSuperuserMeta.run(defaultOrgId, su2.lastInsertRowid, 'Admin Superuser', 'admin@pulsepm.internal', '+91-9876543211', 'System Superuser', 'admin@pulsepm.internal');
 
     const pm = insertUser.run(
         'alex.mercer@pulsepm.internal',
@@ -75,7 +114,8 @@ export function seedDatabase() {
         'pm',
         'active',
         'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-        null
+        null,
+        defaultOrgId
     );
 
     const pmId = pm.lastInsertRowid;
@@ -88,7 +128,8 @@ export function seedDatabase() {
         'employee',
         'active',
         'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-        pmId
+        pmId,
+        defaultOrgId
     );
 
     const ananya = insertUser.run(
@@ -99,7 +140,8 @@ export function seedDatabase() {
         'employee',
         'active',
         'https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?w=150&auto=format&fit=crop&q=80',
-        pmId
+        pmId,
+        defaultOrgId
     );
 
     const vikram = insertUser.run(
@@ -110,7 +152,8 @@ export function seedDatabase() {
         'employee',
         'active',
         'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=150&auto=format&fit=crop&q=80',
-        pmId
+        pmId,
+        defaultOrgId
     );
 
     const sneha = insertUser.run(
@@ -121,7 +164,8 @@ export function seedDatabase() {
         'employee',
         'active',
         'https://images.unsplash.com/photo-1580489944761-15a19d654956?w=150&auto=format&fit=crop&q=80',
-        pmId
+        pmId,
+        defaultOrgId
     );
 
     const david = insertUser.run(
@@ -132,7 +176,8 @@ export function seedDatabase() {
         'employee',
         'active',
         'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=150&auto=format&fit=crop&q=80',
-        pmId
+        pmId,
+        defaultOrgId
     );
 
     const rahulId = rahul.lastInsertRowid;
@@ -143,14 +188,15 @@ export function seedDatabase() {
 
     // 2. Insert Projects
     const insertProject = db.prepare(`
-        INSERT INTO projects (title, description, manager_id, status, priority, category)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO projects (title, description, manager_id, organization_id, status, priority, category)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
 
     const p1 = insertProject.run(
         'E-Commerce Mobile App & Web Redesign',
         'Comprehensive multi-platform overhaul featuring high-converting checkout flows, modern glassmorphism UI, Razorpay & Stripe integration, and sub-second catalog latency.',
         pmId,
+        defaultOrgId,
         'active',
         'High',
         'Business'
@@ -160,6 +206,7 @@ export function seedDatabase() {
         'Fintech Payment Gateway & Webhook Infrastructure',
         'Zero-trust payment reconciliation engine, idempotent webhook listeners, multi-currency processing, and PCI-DSS compliant vault tokenization.',
         pmId,
+        defaultOrgId,
         'active',
         'Critical',
         'Finance'
@@ -169,6 +216,7 @@ export function seedDatabase() {
         'AI Customer Intelligence & Analytics Hub',
         'Next-gen semantic log analysis, automated cohort retention models, and executive insight generation for real-time fleet visibility.',
         pmId,
+        defaultOrgId,
         'active',
         'Medium',
         'AI/ML'

@@ -43,11 +43,11 @@ export const createProject = (req, res) => {
         const projectCategory = category ? String(category).trim() : 'General';
 
         const insertProject = db.prepare(`
-            INSERT INTO projects (title, description, start_date, end_date, manager_id, status, priority, category)
-            VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+            INSERT INTO projects (title, description, start_date, end_date, manager_id, organization_id, status, priority, category)
+            VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
         `);
 
-        const result = insertProject.run(title, description || '', start_date || null, end_date || null, req.user.id, projectPriority, projectCategory);
+        const result = insertProject.run(title, description || '', start_date || null, end_date || null, req.user.id, req.user?.organization_id ?? null, projectPriority, projectCategory);
         const projectId = result.lastInsertRowid;
 
         if (Array.isArray(member_ids) && member_ids.length > 0) {
@@ -1400,6 +1400,357 @@ export const updateProjectSprint = (req, res) => {
         });
     } catch (err) {
         console.error('updateProjectSprint error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+const ARCHIVE_DONE_STATUSES = new Set(['done', 'completed', 'complete', 'closed', 'finished']);
+
+const parseArchiveCalendarDay = (val) => {
+    if (val == null || val === '' || val === '—' || val === '-') return null;
+    if (typeof val === 'number' && Number.isFinite(val)) {
+        const d = new Date(val);
+        return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    }
+    const raw = String(val).trim();
+    const isoMatch = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
+    if (isoMatch) {
+        return new Date(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10) - 1, parseInt(isoMatch[3], 10)).getTime();
+    }
+    const months = { jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3, may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11 };
+    const textMatch = raw.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+    if (textMatch) {
+        const mIdx = months[textMatch[2].toLowerCase()];
+        if (mIdx !== undefined) {
+            return new Date(parseInt(textMatch[3], 10), mIdx, parseInt(textMatch[1], 10)).getTime();
+        }
+    }
+    const parsed = new Date(raw);
+    return isNaN(parsed.getTime()) ? null : new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
+};
+
+const formatSprintArchiveRow = (row) => {
+    if (!row) return null;
+    let tasksSnapshot = [];
+    try {
+        const parsed = JSON.parse(row.tasks_snapshot_json || '[]');
+        if (Array.isArray(parsed)) tasksSnapshot = parsed;
+    } catch {
+        tasksSnapshot = [];
+    }
+    return {
+        id: row.id,
+        project_id: row.project_id,
+        sprint_number: row.sprint_number,
+        sprint_name: row.sprint_name,
+        start_date: row.start_date,
+        end_date: row.end_date,
+        start_date_iso: row.start_date_iso,
+        end_date_iso: row.end_date_iso,
+        completed_at: row.completed_at,
+        duration_days: row.duration_days,
+        planned_tasks: row.planned_tasks,
+        completed_tasks: row.completed_tasks,
+        rollover_tasks: row.rollover_tasks,
+        completion_pct: row.completion_pct,
+        completion_mode: row.completion_mode,
+        completed_by_id: row.completed_by_id,
+        completed_by_name: row.completed_by_name,
+        created_at: row.created_at,
+        tasksSnapshot,
+    };
+};
+
+const computeVelocityAggregate = (archives = []) => {
+    const totalSprints = archives.length;
+    if (totalSprints === 0) {
+        return {
+            totalSprints: 0,
+            avgCompletionPct: 0,
+            totalPlanned: 0,
+            totalCompleted: 0,
+            totalRollover: 0,
+            avgRollover: 0,
+        };
+    }
+    let totalPlanned = 0;
+    let totalCompleted = 0;
+    let totalRollover = 0;
+    let pctSum = 0;
+    archives.forEach((a) => {
+        totalPlanned += Number(a.planned_tasks || 0);
+        totalCompleted += Number(a.completed_tasks || 0);
+        totalRollover += Number(a.rollover_tasks || 0);
+        pctSum += Number(a.completion_pct || 0);
+    });
+    return {
+        totalSprints,
+        avgCompletionPct: Math.round((pctSum / totalSprints) * 10) / 10,
+        totalPlanned,
+        totalCompleted,
+        totalRollover,
+        avgRollover: Math.round((totalRollover / totalSprints) * 10) / 10,
+    };
+};
+
+const dedupeArchiveSnapshotTasks = (rawTasks = []) => {
+    const merged = [];
+    const seen = new Map();
+
+    (Array.isArray(rawTasks) ? rawTasks : []).forEach((t) => {
+        if (!t) return;
+        const statusRaw = String(t.status || t['Status'] || 'To Do').trim();
+        const isDone = ARCHIVE_DONE_STATUSES.has(statusRaw.toLowerCase());
+        const title = String(
+            t.title || t['Issue / Task / Enhancement'] || t.taskName || t.task || t.description || 'Untitled Task'
+        ).trim();
+        const key = String(t.key || t.task_key || (t.id ? `VVM-${t.id}` : '')).trim();
+        const dueRaw = t.dueDate || t.due_date || t['Completed'] || t.end_date || '';
+        const dueDate = dueRaw && dueRaw !== '—' && dueRaw !== '-' ? String(dueRaw) : '';
+
+        const snapshot = {
+            id: t.serverId ?? t.id ?? null,
+            key: key || 'TASK',
+            title,
+            type: String(t.type || t['Type'] || 'Task'),
+            priority: String(t.priority || t['Priority'] || 'Medium'),
+            assignee: String(t.assignee || t['Responsible'] || 'Unassigned'),
+            dueDate,
+            statusAtClose: statusRaw || 'To Do',
+            outcome: isDone ? 'shipped' : 'rolled_over',
+        };
+
+        const idents = [];
+        if (snapshot.id != null && snapshot.id !== '') idents.push(`id:${String(snapshot.id)}`);
+        if (key) idents.push(`key:${key.toLowerCase()}`);
+        const normTitle = normalizeTaskTitle(title);
+        if (normTitle) idents.push(`title:${normTitle}`);
+
+        let existingIdx = -1;
+        for (const ident of idents) {
+            if (seen.has(ident)) {
+                existingIdx = seen.get(ident);
+                break;
+            }
+        }
+
+        if (existingIdx >= 0) {
+            const prev = merged[existingIdx];
+            if (snapshot.outcome === 'shipped' && prev.outcome !== 'shipped') {
+                merged[existingIdx] = snapshot;
+            }
+            idents.forEach((ident) => seen.set(ident, existingIdx));
+        } else {
+            const idx = merged.length;
+            merged.push(snapshot);
+            idents.forEach((ident) => seen.set(ident, idx));
+        }
+    });
+
+    return merged;
+};
+
+// Retrieve immutable sprint history & velocity archive for a project
+export const getProjectSprintArchives = (req, res) => {
+    try {
+        const projectId = parseInt(req.params.id, 10);
+        const project = db.prepare('SELECT id, title, manager_id FROM projects WHERE id = ?').get(projectId);
+        if (!project) {
+            return res.status(404).json({ error: 'Project not found' });
+        }
+
+        const rows = db.prepare(`
+            SELECT * FROM sprint_archives
+            WHERE project_id = ?
+            ORDER BY sprint_number DESC, id DESC
+        `).all(projectId);
+
+        const archives = rows.map(formatSprintArchiveRow).filter(Boolean);
+        res.json({
+            archives,
+            summary: computeVelocityAggregate(archives),
+        });
+    } catch (err) {
+        console.error('getProjectSprintArchives error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+// Persist an immutable sprint archive snapshot when completing an active sprint (PM only)
+export const archiveProjectSprint = (req, res) => {
+    try {
+        const projectId = parseInt(req.params.id, 10);
+        const {
+            sprintConfig: payloadSprintConfig,
+            activeTasks: payloadActiveTasks,
+            backlogTasks: payloadBacklogTasks,
+            completionMode = 'manual',
+        } = req.body || {};
+
+        const project = db.prepare('SELECT id, title, manager_id, sprint_config FROM projects WHERE id = ?').get(projectId);
+        if (!project) {
+            return res.status(404).json({ error: 'Project not found' });
+        }
+        if (project.manager_id && req.user.id !== project.manager_id) {
+            return res.status(403).json({ error: 'Only the project manager of this workspace can archive completed sprints' });
+        }
+
+        const existingDbConfig = parseSprintConfig(project.sprint_config);
+        const mergedConfig = payloadSprintConfig || existingDbConfig || {};
+
+        if (existingDbConfig?.isCompleted) {
+            const latestRow = db.prepare(`
+                SELECT * FROM sprint_archives
+                WHERE project_id = ?
+                ORDER BY sprint_number DESC, id DESC
+                LIMIT 1
+            `).get(projectId);
+            return res.json({
+                message: 'Sprint already completed and archived',
+                alreadyArchived: true,
+                archive: formatSprintArchiveRow(latestRow),
+                sprintConfig: existingDbConfig,
+            });
+        }
+
+        const dbActiveTasks = db.prepare(`
+            SELECT t.*, u.full_name as assignee
+            FROM tasks t
+            LEFT JOIN task_assignees ta ON t.id = ta.task_id
+            LEFT JOIN users u ON ta.user_id = u.id
+            WHERE t.project_id = ? AND t.sprint_scope = 'active'
+        `).all(projectId);
+
+        const sourceTasks = Array.isArray(payloadActiveTasks) && payloadActiveTasks.length > 0
+            ? [...payloadActiveTasks, ...dbActiveTasks]
+            : dbActiveTasks;
+
+        const snapshot = dedupeArchiveSnapshotTasks(sourceTasks);
+        const plannedCount = snapshot.length;
+        const completedCount = snapshot.filter((t) => t.outcome === 'shipped').length;
+        const rolloverCount = plannedCount - completedCount;
+        const completionPct = plannedCount > 0 ? Math.round((completedCount / plannedCount) * 1000) / 10 : 0;
+
+        const completedAt = mergedConfig.completedAt || new Date().toISOString();
+        const startLabel = mergedConfig.start || (mergedConfig.startDateISO ? new Date(mergedConfig.startDateISO).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Not Specified');
+        const endLabel = mergedConfig.end || (mergedConfig.endDateISO ? new Date(mergedConfig.endDateISO).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }));
+
+        const startDay = parseArchiveCalendarDay(mergedConfig.startDateISO ?? mergedConfig.startTimestamp ?? mergedConfig.start);
+        const endDay = parseArchiveCalendarDay(mergedConfig.endDateISO ?? mergedConfig.endTimestamp ?? mergedConfig.end);
+        const durationDays = startDay != null && endDay != null && endDay >= startDay
+            ? Math.max(1, Math.round((endDay - startDay) / 86_400_000))
+            : (mergedConfig.weeks ? Number(mergedConfig.weeks) * 7 : 0);
+
+        const safeMode = completionMode === 'auto_expired' ? 'auto_expired' : 'manual';
+
+        const createdArchive = db.transaction(() => {
+            const maxRow = db.prepare('SELECT COALESCE(MAX(sprint_number), 0) as max_num FROM sprint_archives WHERE project_id = ?').get(projectId);
+            const nextSprintNumber = Number(maxRow?.max_num || 0) + 1;
+            const sprintName = `Sprint ${nextSprintNumber}`;
+
+            const ins = db.prepare(`
+                INSERT INTO sprint_archives (
+                    project_id, sprint_number, sprint_name, start_date, end_date,
+                    start_date_iso, end_date_iso, completed_at, duration_days,
+                    planned_tasks, completed_tasks, rollover_tasks, completion_pct,
+                    completion_mode, completed_by_id, completed_by_name, tasks_snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(
+                projectId,
+                nextSprintNumber,
+                sprintName,
+                startLabel,
+                endLabel,
+                mergedConfig.startDateISO || null,
+                mergedConfig.endDateISO || null,
+                completedAt,
+                durationDays,
+                plannedCount,
+                completedCount,
+                rolloverCount,
+                completionPct,
+                safeMode,
+                req.user.id,
+                req.user.full_name || req.user.name || 'Project Manager',
+                JSON.stringify(snapshot)
+            );
+
+            const finalizedConfig = {
+                ...mergedConfig,
+                start: startLabel,
+                end: endLabel,
+                isCompleted: true,
+                completedAt,
+                lastSprintNumber: nextSprintNumber,
+            };
+            db.prepare('UPDATE projects SET sprint_config = ? WHERE id = ?').run(JSON.stringify(finalizedConfig), projectId);
+
+            // Move incomplete active tasks to backlog; mark shipped active tasks as overall/completed
+            const activeRows = db.prepare("SELECT id, status FROM tasks WHERE project_id = ? AND sprint_scope = 'active'").all(projectId);
+            const moveBacklogStmt = db.prepare("UPDATE tasks SET sprint_scope = 'backlog' WHERE id = ?");
+            const moveOverallStmt = db.prepare("UPDATE tasks SET sprint_scope = 'overall' WHERE id = ?");
+            activeRows.forEach((row) => {
+                if (ARCHIVE_DONE_STATUSES.has(String(row.status || '').trim().toLowerCase())) {
+                    moveOverallStmt.run(row.id);
+                } else {
+                    moveBacklogStmt.run(row.id);
+                }
+            });
+
+            if (Array.isArray(payloadBacklogTasks) && payloadBacklogTasks.length > 0) {
+                const projectTasks = db.prepare('SELECT id, task_key, title FROM tasks WHERE project_id = ?').all(projectId);
+                const byId = new Map(projectTasks.map((pt) => [String(pt.id), pt.id]));
+                const byKey = new Map(projectTasks.filter((pt) => pt.task_key).map((pt) => [String(pt.task_key).trim().toLowerCase(), pt.id]));
+                const byTitle = new Map(projectTasks.map((pt) => [normalizeTaskTitle(pt.title), pt.id]));
+                const backlogStmt = db.prepare("UPDATE tasks SET sprint_scope = 'backlog' WHERE id = ? AND project_id = ?");
+
+                payloadBacklogTasks.forEach((bt) => {
+                    if (!bt) return;
+                    const tid = bt.serverId ?? bt.id;
+                    const key = bt.key || bt.task_key;
+                    const titleNorm = normalizeTaskTitle(bt.title || bt['Issue / Task / Enhancement'] || bt.description || bt.task || '');
+                    const resolvedId =
+                        (tid != null && byId.get(String(tid))) ||
+                        (key && byKey.get(String(key).trim().toLowerCase())) ||
+                        (titleNorm && byTitle.get(titleNorm));
+                    if (resolvedId) {
+                        backlogStmt.run(resolvedId, projectId);
+                    }
+                });
+            }
+
+            const insertedRow = db.prepare('SELECT * FROM sprint_archives WHERE id = ?').get(ins.lastInsertRowid);
+            return { archive: formatSprintArchiveRow(insertedRow), finalizedConfig };
+        })();
+
+        recordAuditLog({
+            actor: req.user,
+            actionType: 'SPRINT_ARCHIVED',
+            actionLabel: 'Archived Sprint',
+            actionCategory: 'created',
+            targetType: 'Sprint Archive',
+            targetId: createdArchive.archive?.id,
+            targetName: `${createdArchive.archive?.sprint_name} • ${project.title}`,
+            summary: `${req.user.full_name || 'Project Manager'} completed ${createdArchive.archive?.sprint_name} for ${project.title} (${completedCount}/${plannedCount} shipped, ${rolloverCount} rolled over)`,
+            details: {
+                project_id: projectId,
+                sprint_number: createdArchive.archive?.sprint_number,
+                planned_tasks: plannedCount,
+                completed_tasks: completedCount,
+                rollover_tasks: rolloverCount,
+                completion_pct: completionPct,
+                completion_mode: safeMode,
+            },
+            managerId: project.manager_id || req.user.id,
+        });
+
+        res.status(201).json({
+            message: `${createdArchive.archive?.sprint_name || 'Sprint'} archived successfully`,
+            archive: createdArchive.archive,
+            sprintConfig: createdArchive.finalizedConfig,
+        });
+    } catch (err) {
+        console.error('archiveProjectSprint error:', err);
         res.status(500).json({ error: err.message });
     }
 };

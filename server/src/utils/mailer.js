@@ -146,6 +146,18 @@ export function buildContributorCredentialsEmail({ fullName, workEmail, temporar
     });
 }
 
+export function buildSuperuserCredentialsEmail({ fullName, organizationName, workEmail, temporaryPassword, loginUrl }) {
+    const orgSuffix = organizationName ? ` for ${organizationName}` : '';
+    return buildCredentialsEmail({
+        fullName,
+        workEmail,
+        temporaryPassword,
+        loginUrl,
+        subject: 'Action Required: Your PMPulse Organization Superuser Account Credentials',
+        introLine: `Your Superuser account${orgSuffix} has been created on PMPulse. To access your organization's Superuser dashboard, please log in immediately using the initial credentials provided below:`,
+    });
+}
+
 async function sendCredentialsEmail({ to, roleLabel, emailContent }) {
     const recipient = String(to || '').trim();
     if (!recipient) {
@@ -209,5 +221,17 @@ export async function sendContributorCredentialsEmail({ to, fullName, workEmail,
         to,
         roleLabel: 'Contributor',
         emailContent: buildContributorCredentialsEmail({ fullName, workEmail, temporaryPassword, loginUrl }),
+    });
+}
+
+/**
+ * Send initial credentials email to a newly provisioned Organization Superuser's personal GmailId.
+ * Returns { sent: boolean, recipient, messageId?, reason? } without throwing so DB creation stays intact.
+ */
+export async function sendSuperuserCredentialsEmail({ to, fullName, organizationName, workEmail, temporaryPassword, loginUrl }) {
+    return sendCredentialsEmail({
+        to,
+        roleLabel: 'Superuser',
+        emailContent: buildSuperuserCredentialsEmail({ fullName, organizationName, workEmail, temporaryPassword, loginUrl }),
     });
 }

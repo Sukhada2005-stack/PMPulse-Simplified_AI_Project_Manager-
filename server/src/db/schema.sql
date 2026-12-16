@@ -1,5 +1,16 @@
 -- Schema for Lightweight AI Project & Employee Management Platform (PulsePM)
 
+CREATE TABLE IF NOT EXISTS organization (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    primary_domains TEXT NOT NULL,
+    data_residency TEXT NOT NULL,
+    company_size TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_by INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     email TEXT UNIQUE NOT NULL,
@@ -11,27 +22,47 @@ CREATE TABLE IF NOT EXISTS users (
     role_title TEXT NOT NULL, -- e.g. 'Frontend Dev', 'QA Lead', 'UI Designer', 'Project Director'
     employment_type TEXT DEFAULT 'Full Time Contributor', -- 'Full Time Contributor', 'Intern'
     salary REAL,
-    user_type TEXT CHECK(user_type IN ('superuser', 'pm', 'employee')) NOT NULL DEFAULT 'employee',
+    user_type TEXT CHECK(user_type IN ('admin', 'superuser', 'pm', 'employee')) NOT NULL DEFAULT 'employee',
     status TEXT NOT NULL DEFAULT 'active', -- 'active', 'inactive'
     is_first_login INTEGER NOT NULL DEFAULT 0,
     avatar_url TEXT,
     manager_id INTEGER, -- For employees to belong to a PM
+    organization_id INTEGER, -- Multi-tenant organization workspace scope (NULL for platform admin)
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE
 );
+
+CREATE TABLE IF NOT EXISTS superusers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER NOT NULL,
+    user_id INTEGER UNIQUE NOT NULL,
+    full_name TEXT NOT NULL,
+    gmail_id TEXT NOT NULL,
+    contact TEXT NOT NULL,
+    designation TEXT NOT NULL,
+    workspace_email TEXT UNIQUE NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_superusers_org ON superusers(organization_id);
 
 CREATE TABLE IF NOT EXISTS projects (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
     description TEXT,
     manager_id INTEGER NOT NULL,
+    organization_id INTEGER,
     start_date DATE,
     end_date DATE,
     status TEXT NOT NULL DEFAULT 'active', -- 'active', 'in-review', 'completed', 'archived'
     priority TEXT DEFAULT 'Medium', -- 'Critical', 'High', 'Medium', 'Low'
     category TEXT DEFAULT 'General',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE CASCADE
+    FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS project_members (
@@ -188,5 +219,33 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     target_name TEXT NOT NULL,
     summary TEXT NOT NULL,
     details TEXT,
+    manager_id INTEGER,
+    organization_id INTEGER,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Immutable Sprint History & Velocity Archive
+CREATE TABLE IF NOT EXISTS sprint_archives (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL,
+    sprint_number INTEGER NOT NULL,
+    sprint_name TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    start_date_iso TEXT,
+    end_date_iso TEXT,
+    completed_at TEXT NOT NULL,
+    duration_days INTEGER NOT NULL DEFAULT 0,
+    planned_tasks INTEGER NOT NULL DEFAULT 0,
+    completed_tasks INTEGER NOT NULL DEFAULT 0,
+    rollover_tasks INTEGER NOT NULL DEFAULT 0,
+    completion_pct REAL NOT NULL DEFAULT 0,
+    completion_mode TEXT NOT NULL DEFAULT 'manual',
+    completed_by_id INTEGER,
+    completed_by_name TEXT,
+    tasks_snapshot_json TEXT NOT NULL,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sprint_archives_project ON sprint_archives(project_id, sprint_number DESC);

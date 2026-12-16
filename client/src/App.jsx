@@ -18,10 +18,16 @@ const AISummaryHub = lazy(() => import('./components/AISummaryHub'));
 const EmployeeDashboard = lazy(() => import('./components/EmployeeDashboard'));
 const EmployeeDailyLogs = lazy(() => import('./components/EmployeeDailyLogs'));
 const SuperuserDashboard = lazy(() => import('./components/SuperuserDashboard'));
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const OrganizationWorkforce = lazy(() => import('./components/OrganizationWorkforce'));
 const AuditLog = lazy(() => import('./components/AuditLog'));
 const OtherWorkspaces = lazy(() => import('./components/OtherWorkspaces'));
 const PersonalProfile = lazy(() => import('./components/PersonalProfile'));
+
+const VALID_ADMIN_TABS = new Set([
+  'admin_hub',
+  'personal_profile',
+]);
 
 const VALID_SUPERUSER_TABS = new Set([
   'superuser_hub',
@@ -215,6 +221,8 @@ function MainApp() {
         setWorkforceViewState({ search: '', activeKpiFilter: 'all', tablePage: 1 });
         if (isPM) {
           setActiveTab('other_workspaces');
+        } else if (user.user_type === 'admin') {
+          setActiveTab('admin_hub');
         } else if (user.user_type !== 'superuser') {
           setActiveTab('employee_overview');
         }
@@ -224,11 +232,14 @@ function MainApp() {
       if (isPM && (!VALID_PM_TABS.has(activeTab) || activeTab === 'employee_dash' || activeTab === 'employee_overview')) {
         setActiveTab('other_workspaces');
       }
-      if (!isPM && user.user_type !== 'superuser' && !VALID_EMPLOYEE_TABS.has(activeTab)) {
+      if (!isPM && user.user_type !== 'superuser' && user.user_type !== 'admin' && !VALID_EMPLOYEE_TABS.has(activeTab)) {
         setActiveTab('employee_overview');
       }
       if (user.user_type === 'superuser' && !VALID_SUPERUSER_TABS.has(activeTab)) {
         setActiveTab('superuser_hub');
+      }
+      if (user.user_type === 'admin' && !VALID_ADMIN_TABS.has(activeTab)) {
+        setActiveTab('admin_hub');
       }
     } else if (!loading && !user) {
       prevUserRef.current = null;
@@ -376,9 +387,14 @@ function MainApp() {
     employee_daily_logs: 'Daily Logs',
     personal_profile: 'Personal Profile',
     organization_workforce: 'Organization Workforce',
+    admin_hub: 'Platform Organizations Hub',
     audit_log: 'Audit Log',
   };
-  const pageTitle = user.user_type === 'superuser' ? 'Superuser Hub' : (pageTitles[activeTab] || 'PulsePM');
+  const pageTitle = user.user_type === 'admin'
+    ? 'Platform Organizations Hub'
+    : user.user_type === 'superuser'
+      ? (user.organization_name ? `${user.organization_name} — Superuser Hub` : 'Superuser Hub')
+      : (pageTitles[activeTab] || 'PulsePM');
 
   const { isDark, toggleTheme } = useTheme();
 
@@ -502,8 +518,8 @@ function MainApp() {
 
           {/* Right: Actions */}
           <div className="flex items-center gap-4 flex-shrink-0 z-10">
-            {/* Superuser Profile Trigger (moved from sidebar bottom into navbar before Theme Toggle) */}
-            {user.user_type === 'superuser' && (
+            {/* Superuser / Platform Admin Profile Trigger */}
+            {(user.user_type === 'superuser' || user.user_type === 'admin') && (
               <button
                 type="button"
                 onClick={() => {
@@ -697,6 +713,11 @@ function MainApp() {
               </>
             )}
 
+            {/* Platform Admin View */}
+            {user?.user_type === 'admin' && activeTab !== 'personal_profile' && (
+              <AdminDashboard />
+            )}
+
             {/* Superuser View */}
             {user?.user_type === 'superuser' && activeTab !== 'personal_profile' && (
               activeTab === 'organization_workforce' ? (
@@ -709,7 +730,7 @@ function MainApp() {
             )}
 
             {/* Employee View */}
-            {!isPM && user?.user_type !== 'superuser' && activeTab !== 'personal_profile' && (
+            {!isPM && user?.user_type !== 'superuser' && user?.user_type !== 'admin' && activeTab !== 'personal_profile' && (
               <>
                 {activeTab === 'employee_overview' && (
                   <OtherWorkspaces onNavigateTab={handleNavigateTab} />

@@ -13,6 +13,7 @@ import AICopilotPanel from './AICopilotPanel';
 import ExecutiveSprintReportModal from './ExecutiveSprintReportModal';
 import ActiveSprintBanner from './ActiveSprintBanner';
 import TodaysPriorityStrip from './TodaysPriorityStrip';
+import SprintHistoryArchive from './SprintHistoryArchive';
 import { dedupeActiveSprintTasks, filterAndPinSprintFocusTasks, getSprintTaskUrgency, getSprintTaskTitle } from '../utils/sprintMetrics';
 import { getPrioritySurfaceClasses } from '../utils/taskPriorityHighlight';
 const getSafeStorage = (key, fallback) => {
@@ -249,6 +250,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     return wsId ? getSafeStorage(`pmpulse_sprintConfig_${wsId}`, null) : null;
   });
   const [isSprintSetupOpen, setIsSprintSetupOpen] = useState(false);
+  const [sprintArchiveRefreshKey, setSprintArchiveRefreshKey] = useState(0);
   const [mySprintFocus, setMySprintFocus] = useState(false);
   const [myProjectLogs, setMyProjectLogs] = useState([]);
   const [myProjectLogsLoading, setMyProjectLogsLoading] = useState(false);
@@ -2084,6 +2086,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
   };
 
   const completeSprintAndArchiveToBacklogs = ({ skipConfirm = false } = {}) => {
+    if (sprintConfig?.isCompleted) return;
     if (
       !skipConfirm &&
       !window.confirm(
@@ -2095,6 +2098,9 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
 
     const wsId = selectedWorkspace?.id;
     if (!wsId) return;
+
+    const previousSprintConfig = sprintConfig;
+    const activeSnapshotPool = [...listTasks, ...boardTasks];
 
     const normalizeTitleLocal = (str) =>
       !str
@@ -2197,18 +2203,30 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       : { isCompleted: true, completedAt: new Date().toISOString() };
     setSprintConfig(updatedConfig);
 
-    // 5. Persist synchronized sprint state across List, Board, and Backlogs
+    // 5. Persist immutable Sprint Archive snapshot + synchronized backlog/config state
     try {
       window.localStorage.setItem(`pmpulse_listTasks_${wsId}`, JSON.stringify([]));
       window.localStorage.setItem(`pmpulse_boardTasks_${wsId}`, JSON.stringify([]));
       window.localStorage.setItem(`pmpulse_sprintBacklogTasks_${wsId}`, JSON.stringify(nextSprintBacklog));
       window.localStorage.setItem(`pmpulse_boardBacklogTasks_${wsId}`, JSON.stringify(nextBoardBacklog));
       window.localStorage.setItem(`pmpulse_sprintConfig_${wsId}`, JSON.stringify(updatedConfig));
-      api.projects.updateSprint(wsId, {
-        sprintConfig: updatedConfig,
-        archiveAllActiveToBacklog: true,
+      api.projects.archiveSprint(wsId, {
+        sprintConfig: previousSprintConfig || updatedConfig,
+        activeTasks: activeSnapshotPool,
         backlogTasks: [...nextSprintBacklog, ...nextBoardBacklog],
-      }).catch(err => console.error('Failed to persist completed sprint:', err));
+        completionMode: skipConfirm ? 'auto_expired' : 'manual',
+      })
+        .then(() => {
+          setSprintArchiveRefreshKey((k) => k + 1);
+        })
+        .catch((err) => {
+          console.error('Failed to archive completed sprint:', err);
+          api.projects.updateSprint(wsId, {
+            sprintConfig: updatedConfig,
+            archiveAllActiveToBacklog: true,
+            backlogTasks: [...nextSprintBacklog, ...nextBoardBacklog],
+          }).catch(() => {});
+        });
     } catch (e) {
       console.error('Failed to persist completed active sprint', e);
     }
@@ -2996,6 +3014,16 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
             >
               Docs
             </button>
+            <button
+              onClick={() => setActiveView('sprint_history')}
+              className={`pb-3 text-sm font-medium transition-colors border-b-2 ${
+                activeView === 'sprint_history'
+                  ? 'border-yellow-500 text-yellow-600 dark:text-yellow-500'
+                  : 'border-transparent text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300'
+              }`}
+            >
+              Sprint History
+            </button>
           </div>
 
           {/* Shared Active Sprint Banner across List & Board views */}
@@ -3011,6 +3039,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                   ? () => onNavigateTab('pm_daily_logs', selectedWorkspace.id)
                   : undefined
               }
+              onOpenSprintHistory={() => setActiveView('sprint_history')}
               onCompleteSprint={handleCompleteActiveSprint}
               onConfigureSprint={() => setIsSprintSetupOpen(true)}
               canManageSprint
@@ -4304,6 +4333,15 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                 )}
               </div>
             </div>
+          )}
+
+          {/* Sprint History & Velocity Archive View */}
+          {activeView === 'sprint_history' && (
+            <SprintHistoryArchive
+              selectedWorkspace={selectedWorkspace}
+              onBackToSprint={() => setActiveView('list')}
+              refreshTrigger={sprintArchiveRefreshKey}
+            />
           )}
         </>
       )}

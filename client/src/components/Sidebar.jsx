@@ -5,6 +5,7 @@ import {
   BarChart3,
   Sparkles,
   ShieldCheck,
+  Building2,
   User,
   LogOut,
   Zap,
@@ -16,7 +17,12 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
   const { user, isPM } = useAuth();
   const [expanded, setExpanded] = useState(false);
 
+  const isAdmin = user?.user_type === 'admin';
   const isSuperuser = user?.user_type === 'superuser';
+
+  const adminNavItems = [
+    { id: 'admin_hub', label: 'Organizations Hub', icon: Building2, highlight: true },
+  ];
 
   const superuserNavItems = [
     { id: 'superuser_hub', label: 'Superuser Hub', icon: ShieldCheck, highlight: true },
@@ -35,7 +41,7 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
     { id: 'employee_overview',   label: 'Dashboard',  icon: FolderKanban },
     { id: 'audit_log',           label: 'Audit Logs', icon: ScrollText },
   ];
-  const navItems = isSuperuser ? superuserNavItems : (isPM ? pmNavItems : empNavItems);
+  const navItems = isAdmin ? adminNavItems : (isSuperuser ? superuserNavItems : (isPM ? pmNavItems : empNavItems));
 
   /* Widths */
   const W_CLOSED = 56;
@@ -195,7 +201,7 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
         {/* Spacer */}
         <div style={{ flex: 1 }} />
 
-        {!isSuperuser && (
+        {!isSuperuser && !isAdmin && (
           <>
             {/* Divider */}
             <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', width: '100%', marginBottom: 6 }} />

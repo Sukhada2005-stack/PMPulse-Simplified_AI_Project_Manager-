@@ -42,10 +42,10 @@ export const createPM = async (req, res) => {
             : 'Full Time Contributor';
         
         const stmt = db.prepare(`
-            INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, employment_type, user_type, status, is_first_login)
-            VALUES (?, ?, ?, ?, ?, ?, 'pm', 'active', 1)
+            INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, employment_type, user_type, status, is_first_login, organization_id)
+            VALUES (?, ?, ?, ?, ?, ?, 'pm', 'active', 1, ?)
         `);
-        const result = stmt.run(cleanEmail, cleanGmail, password_hash, full_name.trim(), cleanDesignation, cleanEmploymentType);
+        const result = stmt.run(cleanEmail, cleanGmail, password_hash, full_name.trim(), cleanDesignation, cleanEmploymentType, req.user.organization_id ?? null);
         const newPMId = result.lastInsertRowid;
 
         // Initialize personal profile with PM's full_name and designation pre-filled
@@ -113,12 +113,20 @@ export const createPM = async (req, res) => {
 
 export const getPMs = (req, res) => {
     try {
-        const pms = db.prepare(`
-            SELECT id, email, full_name, role_title, user_type, status, created_at
-            FROM users
-            WHERE user_type = 'pm'
-            ORDER BY full_name ASC
-        `).all();
+        const orgId = req.user?.organization_id ?? null;
+        const pms = orgId != null
+            ? db.prepare(`
+                SELECT id, email, full_name, role_title, user_type, status, organization_id, created_at
+                FROM users
+                WHERE user_type = 'pm' AND organization_id = ?
+                ORDER BY full_name ASC
+            `).all(orgId)
+            : db.prepare(`
+                SELECT id, email, full_name, role_title, user_type, status, organization_id, created_at
+                FROM users
+                WHERE user_type = 'pm'
+                ORDER BY full_name ASC
+            `).all();
 
         res.json({ pms });
     } catch (err) {
@@ -130,9 +138,12 @@ export const getPMs = (req, res) => {
 export const deletePM = (req, res) => {
     try {
         const { id } = req.params;
-        const pm = db.prepare('SELECT id, full_name, email, role_title, employment_type, user_type, status FROM users WHERE id = ?').get(id);
+        const pm = db.prepare('SELECT id, full_name, email, role_title, employment_type, user_type, status, organization_id FROM users WHERE id = ?').get(id);
         if (!pm) return res.status(404).json({ error: 'User not found' });
         if (pm.user_type !== 'pm') return res.status(400).json({ error: 'User is not a Project Manager' });
+        if (req.user?.organization_id != null && pm.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Project Manager belongs to a different organization' });
+        }
         
         db.prepare('DELETE FROM users WHERE id = ?').run(id);
 
@@ -171,9 +182,12 @@ export const updatePM = (req, res) => {
         const { id } = req.params;
         const { full_name, email, status, role_title } = req.body;
 
-        const pm = db.prepare('SELECT id, full_name, email, role_title, employment_type, user_type, status FROM users WHERE id = ?').get(id);
+        const pm = db.prepare('SELECT id, full_name, email, role_title, employment_type, user_type, status, organization_id FROM users WHERE id = ?').get(id);
         if (!pm) return res.status(404).json({ error: 'User not found' });
         if (pm.user_type !== 'pm') return res.status(400).json({ error: 'User is not a Project Manager' });
+        if (req.user?.organization_id != null && pm.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Project Manager belongs to a different organization' });
+        }
 
         if (email) {
             const cleanEmail = String(email).trim().toLowerCase();
@@ -264,8 +278,11 @@ export const updatePM = (req, res) => {
 export const getPMProjects = (req, res) => {
     try {
         const { id } = req.params;
-        const pm = db.prepare('SELECT id, full_name, user_type FROM users WHERE id = ?').get(id);
+        const pm = db.prepare('SELECT id, full_name, user_type, organization_id FROM users WHERE id = ?').get(id);
         if (!pm) return res.status(404).json({ error: 'Project Manager not found' });
+        if (req.user?.organization_id != null && pm.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Project Manager belongs to a different organization' });
+        }
 
         const projects = db.prepare(`
             SELECT 
@@ -339,8 +356,11 @@ export const getPMProjects = (req, res) => {
 export const getPMWorkforce = (req, res) => {
     try {
         const { id } = req.params;
-        const pm = db.prepare('SELECT id, full_name, user_type FROM users WHERE id = ?').get(id);
+        const pm = db.prepare('SELECT id, full_name, user_type, organization_id FROM users WHERE id = ?').get(id);
         if (!pm) return res.status(404).json({ error: 'Project Manager not found' });
+        if (req.user?.organization_id != null && pm.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Project Manager belongs to a different organization' });
+        }
 
         const employees = db.prepare(`
             SELECT 
@@ -368,6 +388,12 @@ const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$
 
 export const getOrganizationWorkforce = (req, res) => {
     try {
+        const orgId = req.user?.organization_id ?? null;
+        const whereClause = orgId != null
+            ? "WHERE u.user_type != 'admin' AND u.organization_id = ?"
+            : "WHERE u.user_type != 'admin'";
+        const params = orgId != null ? [orgId] : [];
+
         const members = db.prepare(`
             SELECT
                 u.id,
@@ -383,10 +409,12 @@ export const getOrganizationWorkforce = (req, res) => {
                 u.status,
                 u.avatar_url,
                 u.manager_id,
+                u.organization_id,
                 u.created_at,
                 m.full_name AS manager_name
             FROM users u
             LEFT JOIN users m ON u.manager_id = m.id
+            ${whereClause}
             ORDER BY
                 CASE u.user_type
                     WHEN 'superuser' THEN 1
@@ -395,7 +423,7 @@ export const getOrganizationWorkforce = (req, res) => {
                 END ASC,
                 u.created_at DESC,
                 u.full_name ASC
-        `).all();
+        `).all(...params);
 
         const summary = {
             total: members.length,
@@ -480,9 +508,12 @@ export const createOrganizationEmployee = (req, res) => {
 
         let resolvedManagerId = null;
         if (normalizedUserType === 'employee' && manager_id != null && String(manager_id).trim() !== '') {
-            const mgr = db.prepare("SELECT id, user_type FROM users WHERE id = ?").get(Number(manager_id));
+            const mgr = db.prepare("SELECT id, user_type, organization_id FROM users WHERE id = ?").get(Number(manager_id));
             if (!mgr || (mgr.user_type !== 'pm' && mgr.user_type !== 'superuser')) {
                 return res.status(400).json({ error: 'Selected reporting manager was not found' });
+            }
+            if (req.user?.organization_id != null && mgr.organization_id !== req.user.organization_id) {
+                return res.status(403).json({ error: 'Selected reporting manager belongs to a different organization' });
             }
             resolvedManagerId = mgr.id;
         }
@@ -494,9 +525,9 @@ export const createOrganizationEmployee = (req, res) => {
             INSERT INTO users (
                 email, gmail_id, password_hash, full_name, dob, hometown,
                 role_title, employment_type, salary, user_type, status,
-                manager_id, is_first_login
+                manager_id, organization_id, is_first_login
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 0)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, 0)
         `);
         const result = stmt.run(
             derivedLoginEmail,
@@ -509,7 +540,8 @@ export const createOrganizationEmployee = (req, res) => {
             cleanJobType,
             normalizedSalary,
             normalizedUserType,
-            resolvedManagerId
+            resolvedManagerId,
+            req.user?.organization_id ?? null
         );
         const newUserId = result.lastInsertRowid;
 
@@ -594,6 +626,9 @@ export const updateOrganizationEmployee = (req, res) => {
         const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
         if (!existing) {
             return res.status(404).json({ error: 'Workforce member not found' });
+        }
+        if (req.user?.organization_id != null && existing.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Member belongs to a different organization' });
         }
 
         const {
@@ -802,9 +837,12 @@ export const deleteOrganizationEmployee = (req, res) => {
             return res.status(400).json({ error: 'Invalid workforce member ID' });
         }
 
-        const existing = db.prepare('SELECT id, full_name, email, user_type, manager_id FROM users WHERE id = ?').get(id);
+        const existing = db.prepare('SELECT id, full_name, email, user_type, manager_id, organization_id FROM users WHERE id = ?').get(id);
         if (!existing) {
             return res.status(404).json({ error: 'Workforce member not found' });
+        }
+        if (req.user?.organization_id != null && existing.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Member belongs to a different organization' });
         }
 
         if (existing.user_type === 'superuser' || existing.id === req.user.id) {

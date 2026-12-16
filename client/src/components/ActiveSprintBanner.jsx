@@ -9,6 +9,7 @@ import {
   ShieldAlert,
   ArrowUpRight,
   Target,
+  History,
 } from 'lucide-react';
 import { computeSprintMetrics, computePersonalSprintScorecard } from '../utils/sprintMetrics';
 
@@ -31,6 +32,7 @@ export default function ActiveSprintBanner({
   projectLogs = [],
   logsLoading = false,
   onOpenDailyLogs,
+  onOpenSprintHistory,
   onCompleteSprint,
   onConfigureSprint,
   canManageSprint = false,
@@ -160,6 +162,17 @@ export default function ActiveSprintBanner({
               className="px-3 py-1.5 rounded text-xs font-semibold border border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition-colors cursor-pointer"
             >
               Set Sprint Dates
+            </button>
+          )}
+          {onOpenSprintHistory && (
+            <button
+              type="button"
+              onClick={onOpenSprintHistory}
+              title="Open Sprint History & Velocity Archive for this project"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium border bg-white dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-300 dark:border-slate-600/60 transition-colors cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Sprint History</span>
             </button>
           )}
           <button

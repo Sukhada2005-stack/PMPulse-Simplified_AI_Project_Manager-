@@ -732,3 +732,40 @@ export const computePersonalSprintScorecard = (
   };
 };
 
+export const computeSprintVelocitySummary = (archives = []) => {
+  const safeArchives = Array.isArray(archives) ? archives : [];
+  const totalSprints = safeArchives.length;
+  if (totalSprints === 0) {
+    return {
+      totalSprints: 0,
+      avgCompletionPct: 0,
+      totalPlanned: 0,
+      totalCompleted: 0,
+      totalRollover: 0,
+      avgRollover: 0,
+    };
+  }
+
+  let totalPlanned = 0;
+  let totalCompleted = 0;
+  let totalRollover = 0;
+  let pctSum = 0;
+
+  safeArchives.forEach((a) => {
+    totalPlanned += Number(a.planned_tasks || 0);
+    totalCompleted += Number(a.completed_tasks || 0);
+    totalRollover += Number(a.rollover_tasks || 0);
+    pctSum += Number(a.completion_pct || 0);
+  });
+
+  return {
+    totalSprints,
+    avgCompletionPct: round1(pctSum / totalSprints),
+    totalPlanned,
+    totalCompleted,
+    totalRollover,
+    avgRollover: round1(totalRollover / totalSprints),
+  };
+};
+
+

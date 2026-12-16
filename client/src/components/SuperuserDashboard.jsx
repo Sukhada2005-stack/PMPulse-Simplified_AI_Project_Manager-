@@ -213,11 +213,18 @@ export default function SuperuserDashboard() {
               <ShieldAlert className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--color-text-1)' }}>
-                Superuser Administration Hub
-              </h1>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--color-text-1)' }}>
+                  Superuser Administration Hub
+                </h1>
+                {user?.organization_name && (
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[rgba(238,178,13,0.14)] text-[var(--accent-gold)] border border-[rgba(238,178,13,0.3)]">
+                    {user.organization_name}
+                  </span>
+                )}
+              </div>
               <p className="text-xs mt-0.5" style={{ color: 'var(--color-text-3)' }}>
-                Provision and manage Project Managers for PMPulse
+                Provision and manage Project Managers for {user?.organization_name || 'PMPulse'}
               </p>
             </div>
           </div>

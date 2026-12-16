@@ -110,9 +110,12 @@ export const generateExecutiveReport = async (req, res) => {
                 return res.status(404).json({ error: 'Project not found.' });
             }
 
-            // Tenant security: PM can only view their own projects unless superuser
+            // Tenant security: PM can only view their own projects; Superuser can only view projects in their organization
             if (req.user?.user_type === 'pm' && project.manager_id !== pmId) {
                 return res.status(403).json({ error: 'Access denied: You are not the assigned PM for this project.' });
+            }
+            if (req.user?.user_type === 'superuser' && req.user?.organization_id != null && project.organization_id !== req.user.organization_id) {
+                return res.status(403).json({ error: 'Access denied: Project belongs to a different organization.' });
             }
         } else {
             project = {

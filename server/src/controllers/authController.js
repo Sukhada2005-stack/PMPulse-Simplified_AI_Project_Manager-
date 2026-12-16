@@ -11,7 +11,16 @@ export const login = (req, res) => {
         }
 
         const cleanEmail = String(email).trim().toLowerCase();
-        const user = db.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
+        const user = db.prepare(`
+            SELECT u.*,
+                   o.name as organization_name,
+                   o.primary_domains as organization_domains,
+                   o.data_residency as organization_residency,
+                   o.company_size as organization_size
+            FROM users u
+            LEFT JOIN organization o ON u.organization_id = o.id
+            WHERE LOWER(TRIM(u.email)) = ?
+        `).get(cleanEmail);
         if (!user) {
             return res.status(401).json({ error: 'Invalid email credentials' });
         }
@@ -29,7 +38,7 @@ export const login = (req, res) => {
             return res.status(401).json({ error: 'Invalid password' });
         }
 
-        if (user.is_first_login === 1) {
+        if (user.is_first_login === 1 && user.user_type !== 'admin') {
             return res.json({
                 message: 'Password verified. Please set a permanent password.',
                 requires_password_change: true,
@@ -59,7 +68,16 @@ export const setPermanentPassword = (req, res) => {
         }
 
         const cleanEmail = String(email).trim().toLowerCase();
-        const user = db.prepare('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?').get(cleanEmail);
+        const user = db.prepare(`
+            SELECT u.*,
+                   o.name as organization_name,
+                   o.primary_domains as organization_domains,
+                   o.data_residency as organization_residency,
+                   o.company_size as organization_size
+            FROM users u
+            LEFT JOIN organization o ON u.organization_id = o.id
+            WHERE LOWER(TRIM(u.email)) = ?
+        `).get(cleanEmail);
         if (!user) {
             return res.status(404).json({ error: 'User not found' });
         }
@@ -83,7 +101,16 @@ export const setPermanentPassword = (req, res) => {
         
         db.prepare('UPDATE users SET password_hash = ?, is_first_login = 0 WHERE id = ?').run(password_hash, user.id);
 
-        const updatedUser = db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+        const updatedUser = db.prepare(`
+            SELECT u.*,
+                   o.name as organization_name,
+                   o.primary_domains as organization_domains,
+                   o.data_residency as organization_residency,
+                   o.company_size as organization_size
+            FROM users u
+            LEFT JOIN organization o ON u.organization_id = o.id
+            WHERE u.id = ?
+        `).get(user.id);
         recordAuditLog({
             actor: updatedUser,
             actionType: 'PASSWORD_CHANGED',

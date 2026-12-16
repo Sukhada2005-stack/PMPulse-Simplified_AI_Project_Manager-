@@ -16,8 +16,18 @@ export function authenticateToken(req, res, next) {
             return res.status(401).json({ error: 'Session expired or invalid', is_expired: true });
         }
 
-        // Fetch fresh user record
-        const userRecord = db.prepare('SELECT id, email, full_name, role_title, user_type, status, avatar_url FROM users WHERE id = ?').get(user.id);
+        // Fetch fresh user record with organization metadata
+        const userRecord = db.prepare(`
+            SELECT u.id, u.email, u.full_name, u.role_title, u.user_type, u.status, u.avatar_url,
+                   u.organization_id,
+                   o.name as organization_name,
+                   o.primary_domains as organization_domains,
+                   o.data_residency as organization_residency,
+                   o.company_size as organization_size
+            FROM users u
+            LEFT JOIN organization o ON u.organization_id = o.id
+            WHERE u.id = ?
+        `).get(user.id);
         if (!userRecord || userRecord.status !== 'active') {
             return res.status(403).json({ error: 'User account is inactive or not found' });
         }
@@ -41,9 +51,16 @@ export function requireSuperuser(req, res, next) {
     next();
 }
 
+export function requireAdmin(req, res, next) {
+    if (!req.user || req.user.user_type !== 'admin') {
+        return res.status(403).json({ error: 'Platform Admin authorization required for this resource' });
+    }
+    next();
+}
+
 export function signToken(user) {
     return jwt.sign(
-        { id: user.id, email: user.email, user_type: user.user_type },
+        { id: user.id, email: user.email, user_type: user.user_type, organization_id: user.organization_id ?? null },
         JWT_SECRET,
         { expiresIn: '1h' }
     );

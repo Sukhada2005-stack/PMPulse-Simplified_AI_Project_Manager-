@@ -239,7 +239,7 @@ export const getUserProfileById = (req, res) => {
         }
 
         const targetUser = db.prepare(`
-            SELECT id, full_name, email, gmail_id, role_title, employment_type, user_type, status, avatar_url, manager_id
+            SELECT id, full_name, email, gmail_id, role_title, employment_type, user_type, status, avatar_url, manager_id, organization_id
             FROM users
             WHERE id = ?
         `).get(targetUserId);
@@ -250,6 +250,11 @@ export const getUserProfileById = (req, res) => {
 
         const requester = req.user;
         if (requester.user_type === 'superuser') {
+            if (requester.organization_id != null && targetUser.organization_id !== requester.organization_id) {
+                return res.status(403).json({
+                    error: 'Access denied. User belongs to a different organization.'
+                });
+            }
             // Superuser records in Organization Workforce must not open a read-only profile pop-up
             if (targetUser.user_type === 'superuser') {
                 return res.status(403).json({

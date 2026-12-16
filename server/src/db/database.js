@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import bcrypt from 'bcryptjs';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -256,9 +257,217 @@ try {
   if (!auditCols.includes('manager_id')) {
     db.exec('ALTER TABLE audit_logs ADD COLUMN manager_id INTEGER');
   }
+  if (!auditCols.includes('organization_id')) {
+    db.exec('ALTER TABLE audit_logs ADD COLUMN organization_id INTEGER');
+  }
   db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_manager_id ON audit_logs(manager_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_logs_organization_id ON audit_logs(organization_id)');
 } catch (e) {
   console.error('Migration notice (audit_logs table):', e.message);
+}
+
+// Migration: Multi-Tenant Organization & Superusers architecture + 'admin' role support
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS organization (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      primary_domains TEXT NOT NULL,
+      data_residency TEXT NOT NULL,
+      company_size TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active',
+      created_by INTEGER,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS superusers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER NOT NULL,
+      user_id INTEGER UNIQUE NOT NULL,
+      full_name TEXT NOT NULL,
+      gmail_id TEXT NOT NULL,
+      contact TEXT NOT NULL,
+      designation TEXT NOT NULL,
+      workspace_email TEXT UNIQUE NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_superusers_org ON superusers(organization_id);
+  `);
+
+  // Check if users table allows 'admin' in CHECK constraint and includes organization_id
+  const usersSqlRow = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
+  const usersTableCols = db.pragma('table_info(users)').map(c => c.name);
+  const needsUsersRebuild =
+    !usersSqlRow?.sql?.includes("'admin'") ||
+    !usersTableCols.includes('organization_id');
+
+  if (needsUsersRebuild) {
+    db.pragma('foreign_keys = OFF');
+    const rebuildUsersTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          email TEXT UNIQUE NOT NULL,
+          gmail_id TEXT,
+          password_hash TEXT NOT NULL,
+          full_name TEXT NOT NULL,
+          dob DATE,
+          hometown TEXT,
+          role_title TEXT NOT NULL,
+          employment_type TEXT DEFAULT 'Full Time Contributor',
+          salary REAL,
+          user_type TEXT CHECK(user_type IN ('admin', 'superuser', 'pm', 'employee')) NOT NULL DEFAULT 'employee',
+          status TEXT NOT NULL DEFAULT 'active',
+          is_first_login INTEGER NOT NULL DEFAULT 0,
+          avatar_url TEXT,
+          manager_id INTEGER,
+          organization_id INTEGER,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY (manager_id) REFERENCES users(id) ON DELETE CASCADE,
+          FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE
+        )
+      `);
+
+      const hasOrgCol = usersTableCols.includes('organization_id');
+      db.exec(`
+        INSERT INTO users_new (
+          id, email, gmail_id, password_hash, full_name, dob, hometown, role_title,
+          employment_type, salary, user_type, status, is_first_login, avatar_url,
+          manager_id, organization_id, created_at
+        )
+        SELECT
+          id, email, gmail_id, password_hash, full_name, dob, hometown, role_title,
+          COALESCE(employment_type, 'Full Time Contributor'), salary, user_type,
+          COALESCE(status, 'active'), COALESCE(is_first_login, 0), avatar_url,
+          manager_id, ${hasOrgCol ? 'organization_id' : 'NULL'}, created_at
+        FROM users
+      `);
+
+      db.exec('DROP TABLE users');
+      db.exec('ALTER TABLE users_new RENAME TO users');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_users_organization ON users(organization_id)');
+    });
+    rebuildUsersTx();
+    db.pragma('foreign_keys = ON');
+  } else {
+    db.exec('CREATE INDEX IF NOT EXISTS idx_users_organization ON users(organization_id)');
+  }
+
+  // Ensure projects.organization_id exists
+  const projectCols = db.pragma('table_info(projects)').map(c => c.name);
+  if (!projectCols.includes('organization_id')) {
+    db.exec('ALTER TABLE projects ADD COLUMN organization_id INTEGER');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_projects_organization ON projects(organization_id)');
+
+  // Backfill pre-existing single-tenant data safely into a default organization so live data stays intact
+  const orgCount = db.prepare('SELECT COUNT(*) as c FROM organization').get()?.c || 0;
+  const legacyUserCount = db.prepare("SELECT COUNT(*) as c FROM users WHERE user_type != 'admin' AND organization_id IS NULL").get()?.c || 0;
+  if (orgCount === 0 && legacyUserCount > 0) {
+    const defaultOrg = db.prepare(`
+      INSERT INTO organization (name, primary_domains, data_residency, company_size, status)
+      VALUES (?, ?, ?, ?, ?)
+    `).run('Acube AI Workspace', '@pulsepm.internal', 'India / Mumbai (ap-south-1)', '51-200 employees', 'active');
+    const defaultOrgId = defaultOrg.lastInsertRowid;
+
+    db.prepare("UPDATE users SET organization_id = ? WHERE user_type != 'admin' AND organization_id IS NULL").run(defaultOrgId);
+    db.prepare("UPDATE projects SET organization_id = ? WHERE organization_id IS NULL").run(defaultOrgId);
+    db.prepare("UPDATE audit_logs SET organization_id = ? WHERE organization_id IS NULL").run(defaultOrgId);
+  }
+
+  // Ensure any existing superuser rows with an organization_id are linked inside superusers table
+  const existingSuperusers = db.prepare(`
+    SELECT u.id, u.full_name, u.gmail_id, u.email, u.role_title, u.organization_id
+    FROM users u
+    LEFT JOIN superusers s ON s.user_id = u.id
+    WHERE u.user_type = 'superuser' AND u.organization_id IS NOT NULL AND s.id IS NULL
+  `).all();
+  if (existingSuperusers.length > 0) {
+    const insertSuRecord = db.prepare(`
+      INSERT OR IGNORE INTO superusers (organization_id, user_id, full_name, gmail_id, contact, designation, workspace_email)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `);
+    existingSuperusers.forEach((su) => {
+      insertSuRecord.run(
+        su.organization_id,
+        su.id,
+        su.full_name,
+        su.gmail_id || su.email,
+        'Not Provided',
+        su.role_title || 'System Superuser',
+        su.email
+      );
+    });
+  }
+
+  // Ensure Platform Admin account (adminUser@pulsepm.internal) exists without forced first-login password reset
+  const adminEmail = 'adminUser@pulsepm.internal';
+  const adminPassHash = bcrypt.hashSync(process.env.ADMIN_PASSWORD || 'PMPulseAdmin', 10);
+  const existingAdminUser = db.prepare("SELECT id FROM users WHERE LOWER(TRIM(email)) = LOWER(?)").get(adminEmail);
+
+  if (!existingAdminUser) {
+    const legacyAdminRow = db.prepare("SELECT id FROM users WHERE LOWER(TRIM(email)) = 'platform.admin@pulsepm.internal' AND user_type = 'admin'").get();
+    if (legacyAdminRow) {
+      db.prepare(`
+        UPDATE users
+        SET email = ?, gmail_id = ?, password_hash = ?, is_first_login = 0, status = 'active'
+        WHERE id = ?
+      `).run(adminEmail, adminEmail, adminPassHash, legacyAdminRow.id);
+    } else {
+      db.prepare(`
+        INSERT INTO users (email, gmail_id, password_hash, full_name, role_title, user_type, status, is_first_login, organization_id)
+        VALUES (?, ?, ?, ?, ?, 'admin', 'active', 0, NULL)
+      `).run(
+        adminEmail,
+        adminEmail,
+        adminPassHash,
+        'Platform Administrator',
+        'Platform Admin'
+      );
+    }
+  } else {
+    db.prepare(`
+      UPDATE users
+      SET is_first_login = 0
+      WHERE id = ? AND is_first_login != 0
+    `).run(existingAdminUser.id);
+  }
+} catch (e) {
+  db.pragma('foreign_keys = ON');
+  console.error('Migration notice (organization/superusers multi-tenancy):', e.message);
+}
+
+// Migration: Ensure sprint_archives table exists for immutable sprint velocity history
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS sprint_archives (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL,
+      sprint_number INTEGER NOT NULL,
+      sprint_name TEXT NOT NULL,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      start_date_iso TEXT,
+      end_date_iso TEXT,
+      completed_at TEXT NOT NULL,
+      duration_days INTEGER NOT NULL DEFAULT 0,
+      planned_tasks INTEGER NOT NULL DEFAULT 0,
+      completed_tasks INTEGER NOT NULL DEFAULT 0,
+      rollover_tasks INTEGER NOT NULL DEFAULT 0,
+      completion_pct REAL NOT NULL DEFAULT 0,
+      completion_mode TEXT NOT NULL DEFAULT 'manual',
+      completed_by_id INTEGER,
+      completed_by_name TEXT,
+      tasks_snapshot_json TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_sprint_archives_project ON sprint_archives(project_id, sprint_number DESC);
+  `);
+} catch (e) {
+  console.error('Migration notice (sprint_archives table):', e.message);
 }
 
 export default db;

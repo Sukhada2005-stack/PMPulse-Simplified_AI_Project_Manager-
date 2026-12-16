@@ -53,7 +53,21 @@ export const getAuditLogs = (req, res) => {
         )
       )`);
       scopeParams.push(pmId, pmId, pmId, pmId);
-    } else if (req.user?.user_type !== 'superuser') {
+    } else if (req.user?.user_type === 'superuser') {
+      if (req.user?.organization_id != null) {
+        const orgId = Number(req.user.organization_id);
+        scopeConditions.push(`(
+          organization_id = ?
+          OR (
+            organization_id IS NULL AND (
+              actor_id IN (SELECT id FROM users WHERE organization_id = ?)
+              OR manager_id IN (SELECT id FROM users WHERE organization_id = ?)
+            )
+          )
+        )`);
+        scopeParams.push(orgId, orgId, orgId);
+      }
+    } else if (req.user?.user_type !== 'admin') {
       scopeConditions.push('actor_id = ?');
       scopeParams.push(Number(req.user.id));
     }

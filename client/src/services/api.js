@@ -239,6 +239,11 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload || {})
     }),
+    getSprintArchives: (projectId) => request(`/projects/${projectId}/sprint-archives`),
+    archiveSprint: (projectId, payload) => request(`/projects/${projectId}/sprint-archives`, {
+      method: 'POST',
+      body: JSON.stringify(payload || {})
+    }),
     getExecutiveReport: (projectId, payload) => request(`/projects/${projectId}/executive-sprint-report`, {
       method: 'POST',
       body: JSON.stringify(payload || {})
@@ -289,6 +294,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ message, history })
     })
+  },
+  admin: {
+    getOrganizations: () => request('/admin/organizations'),
+    getOrganizationDetails: (orgId) => request(`/admin/organizations/${orgId}`),
+    createOrganization: (payload) => request('/admin/organizations', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
   },
   profile: {
     getMe: () => request('/profile/me', { cache: 'no-store' }),

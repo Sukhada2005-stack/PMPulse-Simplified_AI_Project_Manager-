@@ -156,7 +156,16 @@ export function AuthProvider({ children }) {
       setAuthToken(res.token);
       setStoredUser(res.user);
       removeTabItem('pmpulse_active_workspace');
-      setTabItem('pmpulse_active_tab', res.user?.user_type === 'pm' ? 'other_workspaces' : (res.user?.user_type === 'superuser' ? 'superuser_hub' : 'employee_dash'));
+      setTabItem(
+        'pmpulse_active_tab',
+        res.user?.user_type === 'pm'
+          ? 'other_workspaces'
+          : res.user?.user_type === 'superuser'
+            ? 'superuser_hub'
+            : res.user?.user_type === 'admin'
+              ? 'admin_hub'
+              : 'employee_dash'
+      );
       setToken(res.token);
       setUser(res.user);
       setSessionExpired(false);
@@ -174,6 +183,10 @@ export function AuthProvider({ children }) {
       setStoredUser(res.user);
       if (res.user?.user_type === 'pm') {
         setTabItem('pmpulse_active_tab', 'other_workspaces');
+      } else if (res.user?.user_type === 'superuser') {
+        setTabItem('pmpulse_active_tab', 'superuser_hub');
+      } else if (res.user?.user_type === 'admin') {
+        setTabItem('pmpulse_active_tab', 'admin_hub');
       }
       setToken(res.token);
       setUser(res.user);
@@ -187,6 +200,10 @@ export function AuthProvider({ children }) {
     setStoredUser(userData);
     if (userData?.user_type === 'pm') {
       setTabItem('pmpulse_active_tab', 'other_workspaces');
+    } else if (userData?.user_type === 'superuser') {
+      setTabItem('pmpulse_active_tab', 'superuser_hub');
+    } else if (userData?.user_type === 'admin') {
+      setTabItem('pmpulse_active_tab', 'admin_hub');
     }
     setToken(tokenData);
     setUser(userData);

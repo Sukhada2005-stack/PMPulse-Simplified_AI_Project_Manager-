@@ -10,29 +10,54 @@ const GMAIL_ALPHANUM_REGEX = /^[a-zA-Z0-9._+-]+(@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})?$
 export const getOrganizationContributorPool = (req, res) => {
     try {
         const managerId = req.user.id;
-        const rows = db.prepare(`
-            SELECT
-                u.id,
-                u.full_name,
-                u.role_title,
-                u.salary,
-                u.gmail_id,
-                u.email,
-                u.employment_type,
-                u.dob,
-                u.hometown,
-                u.avatar_url,
-                u.status,
-                CASE
-                    WHEN u.manager_id = ? OR EXISTS (
-                        SELECT 1 FROM pm_workforce pw WHERE pw.manager_id = ? AND pw.user_id = u.id
-                    ) THEN 1
-                    ELSE 0
-                END AS is_added
-            FROM users u
-            WHERE u.user_type = 'employee'
-            ORDER BY u.full_name ASC
-        `).all(managerId, managerId);
+        const orgId = req.user?.organization_id ?? null;
+        const rows = orgId != null
+            ? db.prepare(`
+                SELECT
+                    u.id,
+                    u.full_name,
+                    u.role_title,
+                    u.salary,
+                    u.gmail_id,
+                    u.email,
+                    u.employment_type,
+                    u.dob,
+                    u.hometown,
+                    u.avatar_url,
+                    u.status,
+                    CASE
+                        WHEN u.manager_id = ? OR EXISTS (
+                            SELECT 1 FROM pm_workforce pw WHERE pw.manager_id = ? AND pw.user_id = u.id
+                        ) THEN 1
+                        ELSE 0
+                    END AS is_added
+                FROM users u
+                WHERE u.user_type = 'employee' AND u.organization_id = ?
+                ORDER BY u.full_name ASC
+            `).all(managerId, managerId, orgId)
+            : db.prepare(`
+                SELECT
+                    u.id,
+                    u.full_name,
+                    u.role_title,
+                    u.salary,
+                    u.gmail_id,
+                    u.email,
+                    u.employment_type,
+                    u.dob,
+                    u.hometown,
+                    u.avatar_url,
+                    u.status,
+                    CASE
+                        WHEN u.manager_id = ? OR EXISTS (
+                            SELECT 1 FROM pm_workforce pw WHERE pw.manager_id = ? AND pw.user_id = u.id
+                        ) THEN 1
+                        ELSE 0
+                    END AS is_added
+                FROM users u
+                WHERE u.user_type = 'employee'
+                ORDER BY u.full_name ASC
+            `).all(managerId, managerId);
 
         const contributors = [];
         const interns = [];
@@ -63,9 +88,12 @@ export const assignContributorToPM = (req, res) => {
             return res.status(400).json({ error: 'Valid user_id is required' });
         }
 
-        const targetUser = db.prepare('SELECT id, full_name, user_type, manager_id FROM users WHERE id = ?').get(userId);
+        const targetUser = db.prepare('SELECT id, full_name, user_type, manager_id, organization_id FROM users WHERE id = ?').get(userId);
         if (!targetUser) {
             return res.status(404).json({ error: 'Contributor not found in Organization Workforce' });
+        }
+        if (req.user?.organization_id != null && targetUser.organization_id !== req.user.organization_id) {
+            return res.status(403).json({ error: 'Access denied: Contributor belongs to a different organization' });
         }
 
         if (targetUser.user_type !== 'employee') {
@@ -181,10 +209,10 @@ export const createEmployee = async (req, res) => {
                 : 'Full Time Contributor';
 
         const stmt = db.prepare(`
-            INSERT INTO users (email, gmail_id, password_hash, full_name, dob, role_title, employment_type, user_type, status, avatar_url, manager_id, is_first_login)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 'employee', 'active', ?, ?, 1)
+            INSERT INTO users (email, gmail_id, password_hash, full_name, dob, role_title, employment_type, user_type, status, avatar_url, manager_id, organization_id, is_first_login)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'employee', 'active', ?, ?, ?, 1)
         `);
-        const result = stmt.run(cleanEmail, cleanGmail.toLowerCase(), password_hash, cleanName, cleanDob, cleanRoleTitle, empType, avatar, req.user.id);
+        const result = stmt.run(cleanEmail, cleanGmail.toLowerCase(), password_hash, cleanName, cleanDob, cleanRoleTitle, empType, avatar, req.user.id, req.user?.organization_id ?? null);
         const newEmployeeId = result.lastInsertRowid;
 
         // Link to requesting PM in pm_workforce
@@ -408,9 +436,12 @@ export const getEmployeeProjects = (req, res) => {
 
         const isSuperuser = req.user.user_type === 'superuser';
         const managerId = req.user.id;
+        const orgId = req.user?.organization_id ?? null;
 
         const employee = isSuperuser
-            ? db.prepare('SELECT id, full_name, created_at FROM users WHERE id = ? AND user_type = \'employee\'').get(employeeId)
+            ? (orgId != null
+                ? db.prepare("SELECT id, full_name, created_at FROM users WHERE id = ? AND user_type = 'employee' AND organization_id = ?").get(employeeId, orgId)
+                : db.prepare("SELECT id, full_name, created_at FROM users WHERE id = ? AND user_type = 'employee'").get(employeeId))
             : db.prepare(`
                 SELECT id, full_name, created_at
                 FROM users u
@@ -427,13 +458,21 @@ export const getEmployeeProjects = (req, res) => {
         }
 
         const projects = isSuperuser
-            ? db.prepare(`
-                SELECT DISTINCT p.id, p.title, p.status, p.priority, p.category
-                FROM project_members pm
-                JOIN projects p ON pm.project_id = p.id
-                WHERE pm.user_id = ?
-                ORDER BY p.title ASC
-            `).all(employeeId)
+            ? (orgId != null
+                ? db.prepare(`
+                    SELECT DISTINCT p.id, p.title, p.status, p.priority, p.category
+                    FROM project_members pm
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE pm.user_id = ? AND p.organization_id = ?
+                    ORDER BY p.title ASC
+                `).all(employeeId, orgId)
+                : db.prepare(`
+                    SELECT DISTINCT p.id, p.title, p.status, p.priority, p.category
+                    FROM project_members pm
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE pm.user_id = ?
+                    ORDER BY p.title ASC
+                `).all(employeeId))
             : db.prepare(`
                 SELECT DISTINCT p.id, p.title, p.status, p.priority, p.category
                 FROM project_members pm
@@ -463,6 +502,7 @@ export const getEmployeeAnalytics = async (req, res) => {
 
         const isSuperuser = req.user.user_type === 'superuser';
         const managerId = req.user.id;
+        const orgId = req.user?.organization_id ?? null;
 
         const opts = { ...(req.query || {}), ...(req.body || {}) };
         const rawProjectScope = opts.project_id;
@@ -487,11 +527,17 @@ export const getEmployeeAnalytics = async (req, res) => {
 
         // Verify the contributor exists and belongs to this PM's Workforce Directory (users.manager_id or pm_workforce)
         const employee = isSuperuser
-            ? db.prepare(`
-                SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
-                FROM users
-                WHERE id = ? AND user_type = 'employee'
-            `).get(employeeId)
+            ? (orgId != null
+                ? db.prepare(`
+                    SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
+                    FROM users
+                    WHERE id = ? AND user_type = 'employee' AND organization_id = ?
+                `).get(employeeId, orgId)
+                : db.prepare(`
+                    SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
+                    FROM users
+                    WHERE id = ? AND user_type = 'employee'
+                `).get(employeeId))
             : db.prepare(`
                 SELECT id, email, gmail_id, full_name, role_title, employment_type, user_type, status, avatar_url, created_at
                 FROM users u
@@ -509,13 +555,21 @@ export const getEmployeeAnalytics = async (req, res) => {
 
         // 1. Module 1: Allocated Projects & Active Tasks Breakdown (scoped to PM & optional project filter)
         const allEmployeeProjects = isSuperuser
-            ? db.prepare(`
-                SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
-                FROM project_members pm
-                JOIN projects p ON pm.project_id = p.id
-                WHERE pm.user_id = ?
-                ORDER BY p.created_at DESC
-            `).all(employeeId)
+            ? (orgId != null
+                ? db.prepare(`
+                    SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
+                    FROM project_members pm
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE pm.user_id = ? AND p.organization_id = ?
+                    ORDER BY p.created_at DESC
+                `).all(employeeId, orgId)
+                : db.prepare(`
+                    SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
+                    FROM project_members pm
+                    JOIN projects p ON pm.project_id = p.id
+                    WHERE pm.user_id = ?
+                    ORDER BY p.created_at DESC
+                `).all(employeeId))
             : db.prepare(`
                 SELECT p.id, p.title, p.description, p.status, p.created_at, pm.assigned_at
                 FROM project_members pm
@@ -550,6 +604,9 @@ export const getEmployeeAnalytics = async (req, res) => {
         if (!isSuperuser) {
             taskConditions.push('p.manager_id = ?');
             taskParams.push(managerId);
+        } else if (orgId != null) {
+            taskConditions.push('p.organization_id = ?');
+            taskParams.push(orgId);
         }
         if (projectIdFilter) {
             taskConditions.push('p.id = ?');
@@ -601,6 +658,9 @@ export const getEmployeeAnalytics = async (req, res) => {
         if (!isSuperuser) {
             logConditions.push('p.manager_id = ?');
             logParams.push(managerId);
+        } else if (orgId != null) {
+            logConditions.push('p.organization_id = ?');
+            logParams.push(orgId);
         }
         if (projectIdFilter) {
             logConditions.push('p.id = ?');

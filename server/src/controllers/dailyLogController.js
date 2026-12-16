@@ -183,8 +183,12 @@ export const getProjectMatrix = (req, res) => {
 
         // Fetch project and its tasks
         let project = db.prepare('SELECT * FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
-        if (!project && (req.user.user_type === 'superuser' || req.user.user_type === 'pm')) {
-            project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+        if (!project && req.user.user_type === 'superuser') {
+            project = req.user.organization_id != null
+                ? db.prepare('SELECT * FROM projects WHERE id = ? AND organization_id = ?').get(projectId, req.user.organization_id)
+                : db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+        } else if (!project && req.user.user_type === 'pm') {
+            project = db.prepare('SELECT * FROM projects WHERE id = ? AND manager_id = ?').get(projectId, req.user.id);
         }
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
@@ -452,6 +456,9 @@ export const getFleetMatrix = (req, res) => {
         if (req.user.user_type !== 'superuser') {
             tasksQuery += ' WHERE p.manager_id = ?';
             queryParams.push(req.user.id);
+        } else if (req.user.organization_id != null) {
+            tasksQuery += ' WHERE p.organization_id = ?';
+            queryParams.push(req.user.organization_id);
         }
         tasksQuery += ' ORDER BY p.title ASC, t.start_date ASC';
 
@@ -556,7 +563,12 @@ export const getActiveBlockers = (req, res) => {
         if (req.user.user_type === 'pm') {
             query += ` AND (p.manager_id = ? OR dl.manager_id = ? OR u.manager_id = ?)`;
             params.push(pmId, pmId, pmId);
-        } else if (req.user.user_type !== 'superuser') {
+        } else if (req.user.user_type === 'superuser') {
+            if (req.user.organization_id != null) {
+                query += ` AND p.organization_id = ?`;
+                params.push(req.user.organization_id);
+            }
+        } else {
             query += ` AND p.id IN (SELECT project_id FROM project_members WHERE user_id = ?)`;
             params.push(pmId);
         }

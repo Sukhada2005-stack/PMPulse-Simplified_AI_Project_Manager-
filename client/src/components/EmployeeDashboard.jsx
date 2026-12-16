@@ -45,6 +45,7 @@ import ProjectChatModal from './ProjectChatModal';
 import AICopilotPanel from './AICopilotPanel';
 import ActiveSprintBanner from './ActiveSprintBanner';
 import TodaysPriorityStrip from './TodaysPriorityStrip';
+import SprintHistoryArchive from './SprintHistoryArchive';
 import { dedupeActiveSprintTasks, filterAndPinSprintFocusTasks, getSprintTaskUrgency, getSprintTaskTitle } from '../utils/sprintMetrics';
 import TaskFilterPanel from './TaskFilterPanel';
 import TaskGroupButton from './TaskGroupButton';
@@ -227,7 +228,8 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
     { id: 'overall', label: 'Overall Tasks' },
     { id: 'list', label: 'List' },
     { id: 'board', label: 'Board' },
-    { id: 'docs', label: 'Docs' }
+    { id: 'docs', label: 'Docs' },
+    { id: 'sprint_history', label: 'Sprint History' }
   ];
 
   const activeWsIdRef = useRef(selectedWorkspace?.id);
@@ -2064,6 +2066,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
               ? () => onNavigateTab('employee_daily_logs', selectedWorkspace.id)
               : undefined
           }
+          onOpenSprintHistory={() => setActiveView('sprint_history')}
           onCompleteSprint={handleCompleteActiveSprint}
           canManageSprint={user?.user_type === 'pm' || user?.user_type === 'superuser'}
         />
@@ -3240,6 +3243,14 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
             )}
           </div>
         </div>
+      )}
+
+      {/* Sprint History & Velocity Archive View */}
+      {activeView === 'sprint_history' && (
+        <SprintHistoryArchive
+          selectedWorkspace={selectedWorkspace}
+          onBackToSprint={() => setActiveView('list')}
+        />
       )}
 
       {/* Project Team Chat & Meeting Scheduler Modal */}
