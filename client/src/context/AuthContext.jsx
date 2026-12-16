@@ -122,6 +122,19 @@ export function AuthProvider({ children }) {
     };
   }, [token, user, loading]);
 
+  // Keep AuthContext synchronized when HTTP 401 triggers a session_expired event
+  useEffect(() => {
+    const handleExternalSessionExpired = () => {
+      clearAuthToken();
+      setToken(null);
+      setSessionExpired(true);
+    };
+    window.addEventListener('session_expired', handleExternalSessionExpired);
+    return () => {
+      window.removeEventListener('session_expired', handleExternalSessionExpired);
+    };
+  }, []);
+
   const loginAsDefaultPM = async () => {
     try {
       const res = await api.auth.login('alex.mercer@pulsepm.internal', 'password123');

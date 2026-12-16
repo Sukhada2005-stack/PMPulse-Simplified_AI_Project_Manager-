@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { PriorityBadge, CategoryBadge } from './OtherWorkspaces';
+import { computeSprintMetrics } from '../utils/sprintMetrics';
 
 const getSafeStorage = (key, fallback) => {
   if (typeof window === 'undefined') return fallback;
@@ -351,7 +352,7 @@ export default function PMDetailsPage({ pm, onBack }) {
   const [employees, setEmployees] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadingWorkforce, setLoadingWorkforce] = useState(true);
-  const [activeTable, setActiveTable] = useState(null); // 'projects' | 'overdue' | 'workforce' | 'health' | null
+  const [activeTable, setActiveTable] = useState(null); // 'projects' | 'overdue' | 'workforce' | 'health' | 'sprints' | null
   const [selectedHealthProjectId, setSelectedHealthProjectId] = useState(null);
   const [activeHealthMetric, setActiveHealthMetric] = useState('completion');
   const [refreshingHealth, setRefreshingHealth] = useState(false);
@@ -625,6 +626,80 @@ export default function PMDetailsPage({ pm, onBack }) {
     return projectOverdueData.reduce((sum, item) => sum + item.totalOverdueTasks, 0);
   }, [projectOverdueData]);
 
+  /* ── Active Sprint Tracking Telemetry per Project (DB sprint_config + active tasks) ── */
+  const projectSprintTrackingData = useMemo(() => {
+    const mapped = projects.map((proj) => {
+      const { fullTasks } = buildCanonicalProjectTasks(proj);
+      const localSprintCfg = getSafeStorage(`pmpulse_sprintConfig_${proj.id}`, null);
+      const effectiveSprintConfig = proj.sprintConfig || localSprintCfg || null;
+
+      const fullById = new Map();
+      const fullByKey = new Map();
+      const fullByTitle = new Map();
+      fullTasks.forEach((ft) => {
+        if (ft.id != null) fullById.set(String(ft.id), ft);
+        if (ft.serverId != null) fullById.set(String(ft.serverId), ft);
+        const k = getTaskKeyValue(ft);
+        if (k) fullByKey.set(k, ft);
+        const nt = normalizeTaskTitle(getTaskTitleText(ft));
+        if (nt) fullByTitle.set(nt, ft);
+      });
+
+      let activeSprintTasks = [];
+      if (!effectiveSprintConfig?.isCompleted) {
+        const dbActiveTasks = fullTasks.filter((t) => String(t.sprint_scope || '').toLowerCase() === 'active');
+        const localList = getSafeStorage(`pmpulse_listTasks_${proj.id}`, []);
+        const localBoard = getSafeStorage(`pmpulse_boardTasks_${proj.id}`, []);
+        const reconciledLocal = (Array.isArray(localList) || Array.isArray(localBoard))
+          ? [...(Array.isArray(localList) ? localList : []), ...(Array.isArray(localBoard) ? localBoard : [])].map((lt) => {
+              if (!lt) return null;
+              const matched =
+                (lt.id != null ? fullById.get(String(lt.id)) : null) ||
+                (getTaskKeyValue(lt) ? fullByKey.get(getTaskKeyValue(lt)) : null) ||
+                (normalizeTaskTitle(getTaskTitleText(lt)) ? fullByTitle.get(normalizeTaskTitle(getTaskTitleText(lt))) : null);
+              return matched ? { ...lt, ...matched, status: matched.status || lt.status || 'To Do' } : lt;
+            }).filter(Boolean)
+          : [];
+
+        activeSprintTasks = [...dbActiveTasks, ...reconciledLocal];
+      }
+
+      const sprintMetrics = computeSprintMetrics(effectiveSprintConfig, activeSprintTasks);
+      return {
+        id: proj.id,
+        name: proj.title || proj.name || 'Untitled Project',
+        status: proj.status || 'active',
+        priority: proj.priority || 'Medium',
+        sprintMetrics,
+      };
+    });
+
+    const rank = { overdue: 0, behind: 1, watch: 2, on_track: 3, ahead: 4, empty: 5, scheduled: 6, completed: 7, unconfigured: 8 };
+    return [...mapped].sort((a, b) => (rank[a.sprintMetrics.healthStatus] ?? 9) - (rank[b.sprintMetrics.healthStatus] ?? 9));
+  }, [projects, healthTick]);
+
+  const sprintSummary = useMemo(() => {
+    let activeCount = 0;
+    let behindCount = 0;
+    let onTrackCount = 0;
+    let completedCount = 0;
+
+    projectSprintTrackingData.forEach(({ sprintMetrics }) => {
+      if (sprintMetrics.hasConfig && !sprintMetrics.isCompleted) {
+        activeCount += 1;
+        if (sprintMetrics.isBehindSchedule || sprintMetrics.healthStatus === 'watch') {
+          behindCount += 1;
+        } else if (sprintMetrics.healthStatus === 'on_track' || sprintMetrics.healthStatus === 'ahead') {
+          onTrackCount += 1;
+        }
+      } else if (sprintMetrics.isCompleted) {
+        completedCount += 1;
+      }
+    });
+
+    return { activeCount, behindCount, onTrackCount, completedCount };
+  }, [projectSprintTrackingData]);
+
   const selectedHealthProject = useMemo(() => {
     if (projects.length === 0) return null;
     return projects.find(p => String(p.id) === String(selectedHealthProjectId)) || projects[0];
@@ -681,7 +756,7 @@ export default function PMDetailsPage({ pm, onBack }) {
       </div>
 
       {/* ── KPIs Section (under the Project manager_name div) ── */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-5">
         {/* 1. Total Projects KPI */}
         <div
           role="button"
@@ -906,6 +981,74 @@ export default function PMDetailsPage({ pm, onBack }) {
             </div>
             <div className="p-2.5 bg-emerald-500/10 rounded-lg text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 transition-colors">
               <Activity className="w-5 h-5" />
+            </div>
+          </div>
+        </div>
+
+        {/* 5. Active Sprint Tracking KPI */}
+        <div
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            const nextOpen = activeTable !== 'sprints';
+            setActiveTable(nextOpen ? 'sprints' : null);
+            if (nextOpen) {
+              refreshHealthMetrics();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              const nextOpen = activeTable !== 'sprints';
+              setActiveTable(nextOpen ? 'sprints' : null);
+              if (nextOpen) {
+                refreshHealthMetrics();
+              }
+            }
+          }}
+          className={`jira-card p-5 cursor-pointer transition-all duration-200 select-none group ${
+            activeTable === 'sprints'
+              ? 'border-[var(--accent-gold)] ring-1 ring-[var(--accent-gold)]/40 shadow-lg'
+              : 'hover:border-[var(--accent-gold)]'
+          }`}
+          style={{ background: 'var(--color-surface-solid)' }}
+          title={activeTable === 'sprints' ? 'Click to hide Active Sprint Tracking' : 'Click to inspect Active Sprint Tracking across projects'}
+        >
+          <div className="flex justify-between items-start">
+            <div>
+              <p className="text-slate-600 dark:text-slate-400 text-sm font-medium mb-1">
+                Active Sprint Tracking
+              </p>
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <h3 className="text-3xl font-bold text-indigo-600 dark:text-indigo-400">
+                  {loading ? (
+                    <Loader2 className="w-7 h-7 animate-spin inline text-indigo-600 dark:text-indigo-400" />
+                  ) : (
+                    sprintSummary.activeCount
+                  )}
+                </h3>
+                {!loading && sprintSummary.behindCount > 0 && (
+                  <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
+                    {sprintSummary.behindCount} at risk
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] mt-2 flex items-center gap-1 font-medium text-[var(--accent-gold)]">
+                {activeTable === 'sprints' ? (
+                  <>
+                    <span>Hide sprint tracking</span>
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    <span>Click to track sprints</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="p-2.5 bg-indigo-500/10 rounded-lg text-indigo-600 dark:text-indigo-400 group-hover:bg-indigo-500/20 transition-colors">
+              <Flame className="w-5 h-5" />
             </div>
           </div>
         </div>
@@ -1429,6 +1572,202 @@ export default function PMDetailsPage({ pm, onBack }) {
                       </td>
                     </tr>
                   ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ── Table 2.5: Active Sprint Tracking Panel (Appears when clicking Active Sprint Tracking KPI) ── */}
+      {activeTable === 'sprints' && (
+        <div className="jira-card p-5 space-y-4 animate-fade-up" style={{ background: 'var(--color-surface-solid)' }}>
+          <div className="flex items-center justify-between flex-wrap gap-3 border-b border-slate-200 dark:border-slate-700/50 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-1.5 rounded-lg bg-indigo-500/10 text-indigo-500">
+                <Flame className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-bold tracking-tight" style={{ color: 'var(--color-text-1)' }}>
+                  Active Sprint Tracking — Time Elapsed vs. Task Completion
+                </h2>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                  Real-time countdown &amp; dual-bar pacing comparison across all projects managed by {pm.full_name}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={refreshHealthMetrics}
+                disabled={refreshingHealth}
+                className="btn-secondary py-1.5 px-2.5 text-xs font-semibold flex items-center gap-1.5 hover:border-[var(--accent-gold)] hover:text-[var(--accent-gold)] transition-colors cursor-pointer disabled:opacity-60"
+                title="Fetch latest live task & sprint data from server"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingHealth ? 'animate-spin' : ''}`} />
+                <span>Refresh Live Data</span>
+              </button>
+              <span className="lozenge bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 font-semibold">
+                {sprintSummary.activeCount} Active
+              </span>
+              {sprintSummary.behindCount > 0 && (
+                <span className="lozenge bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30 font-semibold">
+                  {sprintSummary.behindCount} Behind / Watch
+                </span>
+              )}
+              <span className="lozenge bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-semibold">
+                {sprintSummary.onTrackCount} On Pace
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700/60">
+            <table className="w-full text-sm text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-800/80 text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700">
+                  <th className="px-4 py-3">Project</th>
+                  <th className="px-4 py-3">Sprint Window</th>
+                  <th className="px-4 py-3">Countdown</th>
+                  <th className="px-4 py-3 min-w-[260px]">Time Elapsed vs. Completion</th>
+                  <th className="px-4 py-3">Schedule Pacing</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-700/50">
+                {loading ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-slate-500 dark:text-slate-400">
+                      <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-500" />
+                      <span>Loading active sprint telemetry...</span>
+                    </td>
+                  </tr>
+                ) : projectSprintTrackingData.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-4 py-10 text-center text-slate-500 dark:text-slate-400">
+                      No projects found under this Project Manager.
+                    </td>
+                  </tr>
+                ) : (
+                  projectSprintTrackingData.map(({ id, name, status, priority, sprintMetrics: m }) => {
+                    const paceBadgeCls =
+                      m.healthStatus === 'overdue' || m.healthStatus === 'behind'
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/35'
+                        : m.healthStatus === 'watch'
+                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/35'
+                        : m.healthStatus === 'on_track' || m.healthStatus === 'ahead'
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                        : m.healthStatus === 'completed'
+                        ? 'bg-sky-500/15 text-sky-600 dark:text-sky-400 border border-sky-500/30'
+                        : 'bg-slate-100 dark:bg-slate-700/60 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-600';
+
+                    const completionBarCls =
+                      m.isBehindSchedule
+                        ? 'bg-rose-500'
+                        : m.healthStatus === 'watch'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500';
+
+                    return (
+                      <tr key={id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100">
+                            <FolderGit2 className="w-4 h-4 text-[var(--accent-gold)] shrink-0" />
+                            <span>{name}</span>
+                          </div>
+                          <div className="flex items-center gap-2 mt-1.5">
+                            <StatusBadge status={status} />
+                            <PriorityBadge priority={priority} />
+                          </div>
+                        </td>
+
+                        <td className="px-4 py-3 text-xs text-slate-700 dark:text-slate-300">
+                          {m.hasValidDates ? (
+                            <div className="space-y-0.5">
+                              <div className="font-medium flex items-center gap-1.5">
+                                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <span>{m.startLabel} — {m.endLabel}</span>
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                                {m.totalDays}d Sprint (Day {m.elapsedDays}/{m.totalDays})
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-500 dark:text-slate-400">Not Configured</span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-mono font-semibold border ${
+                              m.isOverdue
+                                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border-rose-500/35'
+                                : m.hasValidDates && !m.isCompleted && m.daysRemaining <= 2
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            <span>{m.countdownLabel}</span>
+                          </span>
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {m.hasValidDates ? (
+                            <div className="space-y-2">
+                              <div>
+                                <div className="flex justify-between text-[11px] mb-1">
+                                  <span className="text-slate-600 dark:text-slate-400 font-medium">Time Elapsed</span>
+                                  <span className="font-mono font-bold text-sky-600 dark:text-sky-400">
+                                    {m.timeElapsedPct.toFixed(1)}% ({m.elapsedDays}/{m.totalDays}d)
+                                  </span>
+                                </div>
+                                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700/70 overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                                    style={{ width: `${m.timeElapsedPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                              <div>
+                                <div className="flex justify-between text-[11px] mb-1">
+                                  <span className="text-slate-600 dark:text-slate-400 font-medium">Tasks Completed</span>
+                                  <span className={`font-mono font-bold ${m.isBehindSchedule ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                                    {m.taskCompletionPct.toFixed(1)}% ({m.completedTasks}/{m.totalTasks})
+                                  </span>
+                                </div>
+                                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-700/70 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-300 ${completionBarCls}`}
+                                    style={{ width: `${m.taskCompletionPct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-500 dark:text-slate-400">
+                              {m.totalTasks > 0
+                                ? `${m.completedTasks}/${m.totalTasks} tasks Done (no active sprint window)`
+                                : 'No sprint window active'}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          <span className={`lozenge font-semibold inline-flex items-center gap-1.5 ${paceBadgeCls}`}>
+                            {m.isBehindSchedule && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
+                            <span>
+                              {m.healthLabel}
+                              {m.hasValidDates && !m.isCompleted && m.totalTasks > 0 && (m.isBehindSchedule || m.healthStatus === 'watch')
+                                ? ` (-${m.lagPct.toFixed(1)}%)`
+                                : m.hasValidDates && !m.isCompleted && m.totalTasks > 0 && m.scheduleDelta >= 5
+                                ? ` (+${m.scheduleDelta.toFixed(1)}%)`
+                                : ''}
+                            </span>
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>

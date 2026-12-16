@@ -13,6 +13,23 @@ const normalizeTaskTitle = (str) => {
         .toLowerCase();
 };
 
+const VALID_SPRINT_SCOPES = new Set(['active', 'backlog', 'overall']);
+const sanitizeSprintScope = (val, fallback = 'overall') => {
+    const normalized = String(val || '').trim().toLowerCase();
+    return VALID_SPRINT_SCOPES.has(normalized) ? normalized : fallback;
+};
+
+export const parseSprintConfig = (raw) => {
+    if (!raw) return null;
+    if (typeof raw === 'object') return raw;
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
+};
+
 // Create project (PM only)
 export const createProject = (req, res) => {
     try {
@@ -81,10 +98,12 @@ export const getProjects = (req, res) => {
             projects = db.prepare(`
                 SELECT 
                     p.*,
+                    m.full_name as manager_name,
                     (SELECT COUNT(*) FROM project_members pm WHERE pm.project_id = p.id) as member_count,
                     (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) as task_count,
                     (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status = 'in_progress') as active_task_count
                 FROM projects p
+                LEFT JOIN users m ON p.manager_id = m.id
                 WHERE p.manager_id = ?
                 ORDER BY p.created_at DESC
             `).all(req.user.id);
@@ -92,10 +111,12 @@ export const getProjects = (req, res) => {
             projects = db.prepare(`
                 SELECT 
                     p.*,
+                    m.full_name as manager_name,
                     (SELECT COUNT(*) FROM project_members pm2 WHERE pm2.project_id = p.id) as member_count,
                     (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id) as task_count,
                     (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.status = 'in_progress') as active_task_count
                 FROM projects p
+                LEFT JOIN users m ON p.manager_id = m.id
                 JOIN project_members pm ON p.id = pm.project_id
                 WHERE pm.user_id = ?
                 ORDER BY p.created_at DESC
@@ -112,6 +133,7 @@ export const getProjects = (req, res) => {
             `).all(p.id);
             return {
                 ...p,
+                sprintConfig: parseSprintConfig(p.sprint_config),
                 members
             };
         });
@@ -126,7 +148,12 @@ export const getProjects = (req, res) => {
 export const getProjectById = (req, res) => {
     try {
         const projectId = req.params.id;
-        const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(projectId);
+        const project = db.prepare(`
+            SELECT p.*, m.full_name as manager_name
+            FROM projects p
+            LEFT JOIN users m ON p.manager_id = m.id
+            WHERE p.id = ?
+        `).get(projectId);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -160,7 +187,14 @@ export const getProjectById = (req, res) => {
             };
         });
 
-        res.json({ project: { ...project, members, tasks: tasksWithAssignees } });
+        res.json({
+            project: {
+                ...project,
+                sprintConfig: parseSprintConfig(project.sprint_config),
+                members,
+                tasks: tasksWithAssignees
+            }
+        });
     } catch (err) {
         res.status(500).json({ error: err.message });
     }
@@ -665,7 +699,7 @@ export const getProjectTasks = (req, res) => {
         const projectId = parseInt(req.params.id, 10);
         
         // Verify project exists
-        const project = db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId);
+        const project = db.prepare('SELECT id, sprint_config FROM projects WHERE id = ?').get(projectId);
         if (!project) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -681,6 +715,9 @@ export const getProjectTasks = (req, res) => {
         // Alias keys to match what frontend map expects
         const mappedTasks = tasks.map(t => ({
             ...t,
+            'title': t.title,
+            'task': t.title,
+            'taskName': t.title,
             'Issue / Task / Enhancement': t.title,
             'Added ': t.description,
             'Status': t.status || 'To Do',
@@ -695,10 +732,11 @@ export const getProjectTasks = (req, res) => {
             'Type': t.type || 'Task',
             'type': t.type || 'Task',
             'key': t.task_key || `VVM-${t.id}`,
-            'task_key': t.task_key || `VVM-${t.id}`
+            'task_key': t.task_key || `VVM-${t.id}`,
+            'sprint_scope': t.sprint_scope || 'overall'
         }));
 
-        res.json({ tasks: mappedTasks });
+        res.json({ tasks: mappedTasks, sprintConfig: parseSprintConfig(project.sprint_config) });
     } catch (err) {
         console.error('getProjectTasks error:', err);
         res.status(500).json({ error: err.message });
@@ -777,6 +815,7 @@ export const createWorkspaceTask = (req, res) => {
         const startDate = new Date().toISOString().split('T')[0];
         const endDate = taskDueDate || new Date(Date.now() + 86400000 * 7).toISOString().split('T')[0];
         const taskKey = key || task_key || null;
+        const sprintScope = sanitizeSprintScope(req.body.sprint_scope ?? req.body.sprintScope, 'overall');
 
         // Verify project exists
         const project = db.prepare('SELECT id, title, manager_id FROM projects WHERE id = ?').get(projectId);
@@ -787,11 +826,11 @@ export const createWorkspaceTask = (req, res) => {
         const managerId = project.manager_id || req.user.id;
 
         const insertTask = db.prepare(`
-            INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, type, due_date, task_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, type, due_date, task_key, sprint_scope)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
 
-        const result = insertTask.run(projectId, managerId, taskTitle, taskAdded, startDate, endDate, taskStatus, taskPriority, taskType, taskDueDate, taskKey);
+        const result = insertTask.run(projectId, managerId, taskTitle, taskAdded, startDate, endDate, taskStatus, taskPriority, taskType, taskDueDate, taskKey, sprintScope);
         const taskId = result.lastInsertRowid;
 
         // Automatically associate task with assignee if provided
@@ -931,14 +970,15 @@ export const updateWorkspaceTask = (req, res) => {
             const taskPriority = priority || req.body['Priority'] || 'Medium';
             const taskType = type || req.body['Type'] || 'Task';
             const taskKey = key || task_key || null;
+            const sprintScope = sanitizeSprintScope(req.body.sprint_scope ?? req.body.sprintScope, 'overall');
 
             const project = db.prepare('SELECT id, manager_id FROM projects WHERE id = ?').get(projectId);
             const managerId = project?.manager_id || req.user.id;
 
             const insert = db.prepare(`
-                INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, type, due_date, task_key)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            `).run(projectId, managerId, taskTitle, taskDesc, startDate, endDate, taskStatus, taskPriority, taskType, taskDueDate, taskKey);
+                INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, type, due_date, task_key, sprint_scope)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            `).run(projectId, managerId, taskTitle, taskDesc, startDate, endDate, taskStatus, taskPriority, taskType, taskDueDate, taskKey, sprintScope);
 
             task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(insert.lastInsertRowid);
         } else {
@@ -979,6 +1019,10 @@ export const updateWorkspaceTask = (req, res) => {
             if (key || task_key) {
                 updates.push('task_key = ?');
                 values.push(key || task_key);
+            }
+            if (req.body.sprint_scope !== undefined || req.body.sprintScope !== undefined) {
+                updates.push('sprint_scope = ?');
+                values.push(sanitizeSprintScope(req.body.sprint_scope ?? req.body.sprintScope, 'overall'));
             }
 
             // Synchronize start_date to allocation date / today if allocated and start_date is not valid
@@ -1168,6 +1212,9 @@ export const syncWorkspaceTasks = (req, res) => {
                 const priority = t.priority || t['Priority'] || 'Medium';
                 const type = t.type || t['Type'] || 'Task';
                 const key = t.key || t.task_key || null;
+                const incomingScope = t.sprint_scope ?? t.sprintScope;
+                const hasIncomingScope = incomingScope !== undefined && incomingScope !== null;
+                const sprintScope = sanitizeSprintScope(incomingScope, 'overall');
                 const startDate = new Date().toISOString().split('T')[0];
 
                 let dbTask = null;
@@ -1208,17 +1255,17 @@ export const syncWorkspaceTasks = (req, res) => {
 
                     db.prepare(`
                         UPDATE tasks 
-                        SET start_date = ?, end_date = ?, status = ?, priority = ?, type = ?, due_date = ?, task_key = COALESCE(?, task_key) 
+                        SET start_date = ?, end_date = ?, status = ?, priority = ?, type = ?, due_date = ?, task_key = COALESCE(?, task_key), sprint_scope = CASE WHEN ? = 1 THEN ? ELSE sprint_scope END
                         WHERE id = ?
-                    `).run(effectiveStart, effectiveEnd, status, priority, type, targetDue, key, taskId);
+                    `).run(effectiveStart, effectiveEnd, status, priority, type, targetDue, key, hasIncomingScope ? 1 : 0, sprintScope, taskId);
                 } else {
                     const effectiveStart = todayStr;
                     const targetDue = (rawDue && rawDue !== '—') ? rawDue : null;
                     const effectiveEnd = (targetDue && targetDue >= effectiveStart) ? targetDue : effectiveStart;
                     const ins = db.prepare(`
-                        INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, type, due_date, task_key)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    `).run(projectId, managerId, title, description, effectiveStart, effectiveEnd, status, priority, type, targetDue, key);
+                        INSERT INTO tasks (project_id, manager_id, title, description, start_date, end_date, status, priority, type, due_date, task_key, sprint_scope)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    `).run(projectId, managerId, title, description, effectiveStart, effectiveEnd, status, priority, type, targetDue, key, sprintScope);
                     taskId = ins.lastInsertRowid;
                 }
 
@@ -1260,6 +1307,99 @@ export const syncWorkspaceTasks = (req, res) => {
         res.json({ message: 'Tasks synchronized successfully', synced: syncedResults });
     } catch (err) {
         console.error('syncWorkspaceTasks error:', err);
+        res.status(500).json({ error: err.message });
+    }
+};
+
+// Persist project active sprint configuration & task sprint scopes cleanly across users/sessions
+export const updateProjectSprint = (req, res) => {
+    try {
+        const projectId = parseInt(req.params.id, 10);
+        const {
+            sprintConfig,
+            activeTasks,
+            backlogTasks,
+            archiveAllActiveToBacklog = false,
+            resetExistingActiveToOverall = false,
+        } = req.body || {};
+
+        const project = db.prepare('SELECT id, manager_id, sprint_config FROM projects WHERE id = ?').get(projectId);
+        if (!project) {
+            return res.status(404).json({ error: 'Project not found' });
+        }
+        if (project.manager_id && req.user.id !== project.manager_id) {
+            return res.status(403).json({ error: 'Only the project manager of this workspace can update active sprint settings' });
+        }
+
+        const findMatchingTaskIds = (entries = []) => {
+            if (!Array.isArray(entries) || entries.length === 0) return [];
+            const projectTasks = db.prepare('SELECT id, task_key, title FROM tasks WHERE project_id = ?').all(projectId);
+            const idSet = new Set();
+            const byId = new Map();
+            const byKey = new Map();
+            const byTitle = new Map();
+
+            projectTasks.forEach((pt) => {
+                byId.set(String(pt.id), pt.id);
+                if (pt.task_key) byKey.set(String(pt.task_key).trim().toLowerCase(), pt.id);
+                const norm = normalizeTaskTitle(pt.title);
+                if (norm) byTitle.set(norm, pt.id);
+            });
+
+            entries.forEach((entry) => {
+                if (!entry) return;
+                const tid = entry.serverId ?? entry.id;
+                if (tid != null && byId.has(String(tid))) {
+                    idSet.add(byId.get(String(tid)));
+                    return;
+                }
+                const k = entry.key || entry.task_key;
+                if (k && byKey.has(String(k).trim().toLowerCase())) {
+                    idSet.add(byKey.get(String(k).trim().toLowerCase()));
+                    return;
+                }
+                const norm = normalizeTaskTitle(entry.title || entry['Issue / Task / Enhancement'] || entry.description || entry.task || '');
+                if (norm && byTitle.has(norm)) {
+                    idSet.add(byTitle.get(norm));
+                }
+            });
+            return Array.from(idSet);
+        };
+
+        const runTx = db.transaction(() => {
+            if (sprintConfig !== undefined) {
+                const serialized = sprintConfig === null ? null : JSON.stringify(sprintConfig);
+                db.prepare('UPDATE projects SET sprint_config = ? WHERE id = ?').run(serialized, projectId);
+            }
+
+            if (archiveAllActiveToBacklog) {
+                db.prepare("UPDATE tasks SET sprint_scope = 'backlog' WHERE project_id = ? AND sprint_scope = 'active'").run(projectId);
+            } else if (resetExistingActiveToOverall) {
+                db.prepare("UPDATE tasks SET sprint_scope = 'overall' WHERE project_id = ? AND sprint_scope = 'active'").run(projectId);
+            }
+
+            const activeIds = findMatchingTaskIds(activeTasks);
+            if (activeIds.length > 0) {
+                const stmt = db.prepare("UPDATE tasks SET sprint_scope = 'active' WHERE id = ? AND project_id = ?");
+                activeIds.forEach((tid) => stmt.run(tid, projectId));
+            }
+
+            const backlogIds = findMatchingTaskIds(backlogTasks);
+            if (backlogIds.length > 0) {
+                const stmt = db.prepare("UPDATE tasks SET sprint_scope = 'backlog' WHERE id = ? AND project_id = ?");
+                backlogIds.forEach((tid) => stmt.run(tid, projectId));
+            }
+        });
+
+        runTx();
+
+        const updatedProject = db.prepare('SELECT sprint_config FROM projects WHERE id = ?').get(projectId);
+        res.json({
+            message: 'Active sprint updated successfully',
+            sprintConfig: parseSprintConfig(updatedProject?.sprint_config),
+        });
+    } catch (err) {
+        console.error('updateProjectSprint error:', err);
         res.status(500).json({ error: err.message });
     }
 };

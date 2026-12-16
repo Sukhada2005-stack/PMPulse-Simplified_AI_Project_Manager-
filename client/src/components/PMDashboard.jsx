@@ -5,8 +5,15 @@ import { useAuth } from '../context/AuthContext';
 import { getAuthToken, getStoredUser, getTabItem, setTabItem } from '../utils/tabSession';
 import { Layout, Upload, Loader2, Inbox, Trash2, Plus, Users, X, FileText, UploadCloud, File, UserCheck, DownloadCloud, Folder, Target, AlertTriangle, SearchCheck, Bug, Clock, LayoutList, Calendar, User, CornerDownLeft, MoreHorizontal, Edit2, Grid2x2, ArrowRight, CheckCircle2, List, LayoutGrid, CheckSquare, Layers, TrendingUp, ListFilter, Filter } from 'lucide-react';
 import TaskFilterPanel from './TaskFilterPanel';
+import TaskGroupButton from './TaskGroupButton';
+import TaskGroupedTableBody from './TaskGroupedTableBody';
+import TaskBoardSwimlanes from './TaskBoardSwimlanes';
+import { LIST_GROUP_FIELDS, BOARD_GROUP_FIELDS, groupTasksByField, getTaskFieldDisplayValue } from '../utils/taskGrouping';
 import AICopilotPanel from './AICopilotPanel';
 import ExecutiveSprintReportModal from './ExecutiveSprintReportModal';
+import ActiveSprintBanner from './ActiveSprintBanner';
+import TodaysPriorityStrip from './TodaysPriorityStrip';
+import { dedupeActiveSprintTasks, filterAndPinSprintFocusTasks, getSprintTaskUrgency, getSprintTaskTitle } from '../utils/sprintMetrics';
 import { getPrioritySurfaceClasses } from '../utils/taskPriorityHighlight';
 const getSafeStorage = (key, fallback) => {
     if (typeof window === 'undefined') return fallback;
@@ -242,6 +249,9 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     return wsId ? getSafeStorage(`pmpulse_sprintConfig_${wsId}`, null) : null;
   });
   const [isSprintSetupOpen, setIsSprintSetupOpen] = useState(false);
+  const [mySprintFocus, setMySprintFocus] = useState(false);
+  const [myProjectLogs, setMyProjectLogs] = useState([]);
+  const [myProjectLogsLoading, setMyProjectLogsLoading] = useState(false);
   const boardColumns = ['To Do', 'In Progress', 'In Review', 'Done', 'Remove'];
   const fileInputRef = useRef(null);
   const docsFileInputRef = useRef(null);
@@ -414,10 +424,36 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     });
   };
 
-  const filteredListTasks = useMemo(() => applyTaskFilter(listTasks, activeListFilters), [listTasks, activeListFilters]);
+  const filteredListTasks = useMemo(() => {
+    const base = applyTaskFilter(listTasks, activeListFilters);
+    return mySprintFocus ? filterAndPinSprintFocusTasks(base, currentUser || user) : base;
+  }, [listTasks, activeListFilters, mySprintFocus, currentUser, user]);
   const filteredSprintBacklogTasks = useMemo(() => applyTaskFilter(sprintBacklogTasks, backlogListFilters), [sprintBacklogTasks, backlogListFilters]);
-  const filteredBoardTasks = useMemo(() => applyTaskFilter(boardTasks, activeBoardFilters), [boardTasks, activeBoardFilters]);
+  const filteredBoardTasks = useMemo(() => {
+    const base = applyTaskFilter(boardTasks, activeBoardFilters);
+    return mySprintFocus ? filterAndPinSprintFocusTasks(base, currentUser || user) : base;
+  }, [boardTasks, activeBoardFilters, mySprintFocus, currentUser, user]);
   const filteredBoardBacklogTasks = useMemo(() => applyTaskFilter(boardBacklogTasks, backlogBoardFilters), [boardBacklogTasks, backlogBoardFilters]);
+
+  const mySprintFocusTasksAll = useMemo(
+    () => filterAndPinSprintFocusTasks(dedupeActiveSprintTasks([...listTasks, ...boardTasks]), currentUser || user),
+    [listTasks, boardTasks, currentUser, user]
+  );
+  const mySprintUrgentCount = useMemo(
+    () => mySprintFocusTasksAll.filter(t => getSprintTaskUrgency(t).isOverdueOr48h).length,
+    [mySprintFocusTasksAll]
+  );
+
+  // ── Jira-Style Task Grouping States (per section, pure UI view layer) ──────
+  const [activeListGroupBy, setActiveListGroupBy] = useState(null);
+  const [backlogListGroupBy, setBacklogListGroupBy] = useState(null);
+  const [activeBoardGroupBy, setActiveBoardGroupBy] = useState(null);
+  const [backlogBoardGroupBy, setBacklogBoardGroupBy] = useState(null);
+  const [collapsedGroups, setCollapsedGroups] = useState({});
+
+  const toggleGroupCollapse = (key) => {
+    setCollapsedGroups(prev => ({ ...prev, [key]: !prev[key] }));
+  };
 
   // ── Overall Tasks Priority & KPI Filter State & Calculations ───────────────
   const OVERALL_PRIORITY_OPTIONS = [
@@ -629,7 +665,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
   const handleSaveBoardEdit = () => {
     if (!boardEditTask) return;
     const normalizeTitle = (str) => !str ? '' : str.trim().replace(/[\u2010-\u2015]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\s+/g, ' ').toLowerCase();
-    const boardTitle = normalizeTitle(boardEditTask.task || boardEditTask.title || boardEditTask.description || '');
+    const boardTitle = normalizeTitle(boardEditTask.task || boardEditTask.title || boardEditTask['Issue / Task / Enhancement'] || boardEditTask.taskName || boardEditTask.description || '');
 
     // Safely update the task across all relevant arrays
     const updateArray = (prev) => prev?.map(t => (
@@ -647,7 +683,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           return {
             ...t,
             ...boardEditTask,
-            'Issue / Task / Enhancement': boardEditTask.task || boardEditTask.title || boardEditTask.description || t['Issue / Task / Enhancement'],
+            'Issue / Task / Enhancement': boardEditTask.task || boardEditTask.title || boardEditTask['Issue / Task / Enhancement'] || boardEditTask.taskName || boardEditTask.description || t['Issue / Task / Enhancement'],
             'Status': boardEditTask.status || t['Status'],
             'status': boardEditTask.status || t.status,
             'Responsible': boardEditTask.assignee || t['Responsible'],
@@ -677,7 +713,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
         status: boardEditTask.status,
         dueDate: boardEditTask.dueDate || null,
         due_date: boardEditTask.dueDate || null,
-        title: boardEditTask.task || boardEditTask.title || boardEditTask.description,
+        title: boardEditTask.task || boardEditTask.title || boardEditTask['Issue / Task / Enhancement'] || boardEditTask.taskName || boardEditTask.description,
         priority: boardEditTask.priority || 'Medium',
         type: boardEditTask.type || 'Task',
         key: boardEditTask.key || boardEditTask.task_key
@@ -842,14 +878,30 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
 
     const normalizeTaskTitle = (str) => !str ? '' : str.trim().replace(/[\u2010-\u2015]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\s+/g, ' ').toLowerCase();
 
-    const taskTitle = currentTask?.description || currentTask?.title || currentTask?.task || currentTask?.['Issue / Task / Enhancement'] || '';
+    const taskTitle = getSprintTaskTitle(currentTask);
     const cleanTitle = normalizeTaskTitle(taskTitle);
+    const isTitleField = field === 'title' || field === 'description';
+
+    const applyInlinePatch = (t) => {
+      if (t.id !== taskId) return t;
+      if (isTitleField) {
+        return {
+          ...t,
+          title: value,
+          task: value,
+          taskName: value,
+          'Issue / Task / Enhancement': value,
+          ...(field === 'description' ? { description: value } : {}),
+        };
+      }
+      return { ...t, [field]: value };
+    };
 
     // Sync Sprint List & Backlogs & Boards
-    setListTasks(prev => prev.map(t => t.id === taskId ? { ...t, [field]: value } : t));
-    setSprintBacklogTasks(prev => prev.map(t => t.id === taskId ? { ...t, [field]: value } : t));
-    setBoardTasks(prev => prev.map(t => t.id === taskId ? { ...t, [field]: value } : t));
-    setBoardBacklogTasks(prev => prev.map(t => t.id === taskId ? { ...t, [field]: value } : t));
+    setListTasks(prev => prev.map(applyInlinePatch));
+    setSprintBacklogTasks(prev => prev.map(applyInlinePatch));
+    setBoardTasks(prev => prev.map(applyInlinePatch));
+    setBoardBacklogTasks(prev => prev.map(applyInlinePatch));
     
     // Find matching workspace task to preserve database ID if current task had a pseudo-id
     const matchingWs = workspaceTasks.find(t => 
@@ -865,10 +917,12 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                     (t.key && currentTask?.key && t.key === currentTask.key) ||
                     (cleanTitle && normalizeTaskTitle(t['Issue / Task / Enhancement'] || t.title || t.description || '') === cleanTitle);
       if (match) {
-        const updatedTask = { ...t, [field]: value };
-        if (field === 'description' || field === 'title') {
+        const updatedTask = applyInlinePatch(t);
+        if (isTitleField) {
           updatedTask['Issue / Task / Enhancement'] = value;
           updatedTask.title = value;
+          updatedTask.task = value;
+          updatedTask.taskName = value;
         }
         if (field === 'status' || field === 'Status') {
           updatedTask['Status'] = value;
@@ -901,8 +955,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
         || ((effectiveAssignee === (user?.full_name || user?.name) || effectiveAssignee === `${user?.full_name || user?.name} (PM)`) ? user : null);
 
       const payload = {
-        [field]: value,
-        title: field === 'description' ? value : taskTitle,
+        ...(isTitleField ? {} : { [field]: value }),
+        title: isTitleField ? value : taskTitle,
         assignee: effectiveAssignee,
         assignee_id: matchedMember?.id,
         status: (field === 'status' || field === 'Status') ? value : (currentTask?.status || currentTask?.['Status']),
@@ -1200,6 +1254,33 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
 
     // Update active project ref so writer effects can safely persist updates for this project
     activeWsIdRef.current = wsId;
+    setMySprintFocus(false);
+  }, [selectedWorkspace?.id]);
+
+  // Fetch logged-in user's daily logs for this project (Check-In Badge & Personal Sprint Scorecard)
+  useEffect(() => {
+    const wsId = selectedWorkspace?.id;
+    if (!wsId) {
+      setMyProjectLogs([]);
+      return;
+    }
+    let cancelled = false;
+    setMyProjectLogsLoading(true);
+    api.dailyLogs.getMyLogs(wsId)
+      .then(res => {
+        if (!cancelled && Array.isArray(res?.logs)) {
+          setMyProjectLogs(res.logs);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMyProjectLogs([]);
+      })
+      .finally(() => {
+        if (!cancelled) setMyProjectLogsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedWorkspace?.id]);
 
   // 2) Strict API Overwrites for Tasks, Docs, and Members
@@ -1227,6 +1308,37 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           const currentBoardBacklog = getSafeStorage(`pmpulse_boardBacklogTasks_${targetWsId}`, []);
           const activeTasks = [...currentList, ...currentBoard, ...currentBacklog, ...currentBoardBacklog];
           const normalizeTitle = (str) => !str ? '' : str.trim().replace(/[\u2010-\u2015]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"').replace(/\s+/g, ' ').toLowerCase();
+
+          // Reconcile sprintConfig & active/backlog sprint scopes with SQLite
+          const localSprintCfg = getSafeStorage(`pmpulse_sprintConfig_${targetWsId}`, null);
+          if (data.sprintConfig) {
+            setSprintConfig(data.sprintConfig);
+            try { window.localStorage.setItem(`pmpulse_sprintConfig_${targetWsId}`, JSON.stringify(data.sprintConfig)); } catch (e) {}
+          } else if (localSprintCfg) {
+            api.projects.updateSprint(targetWsId, {
+              sprintConfig: localSprintCfg,
+              activeTasks: [...currentList, ...currentBoard],
+              backlogTasks: [...currentBacklog, ...currentBoardBacklog],
+            }).catch(() => {});
+          }
+
+          const dbActiveTasks = data.tasks.filter(t => t.sprint_scope === 'active');
+          const combinedLocalActive = [...currentList, ...currentBoard];
+          const isSameTaskRef = (a, b) => {
+            const aTitle = normalizeTitle(a?.task || a?.title || a?.description || a?.taskName || a?.['Issue / Task / Enhancement'] || '');
+            const bTitle = normalizeTitle(b?.task || b?.title || b?.description || b?.taskName || b?.['Issue / Task / Enhancement'] || '');
+            return (
+              (a?.id && b?.id && String(a.id) === String(b.id)) ||
+              (a?.serverId && b?.id && String(a.serverId) === String(b.id)) ||
+              (a?.key && b?.key && a.key === b.key) ||
+              (aTitle && bTitle && aTitle === bTitle)
+            );
+          };
+
+          if (currentList.length === 0 && currentBoard.length === 0 && dbActiveTasks.length > 0 && !data.sprintConfig?.isCompleted) {
+            setListTasks(dbActiveTasks);
+            try { window.localStorage.setItem(`pmpulse_listTasks_${targetWsId}`, JSON.stringify(dbActiveTasks)); } catch (e) {}
+          }
 
           // 1. Reconcile existing local tasks that match a DB row by title/key to use the real database ID
           const matchRealId = (items) => items.map(item => {
@@ -1275,11 +1387,15 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
               const aName = t.assignee || t['Responsible'];
               const matchedMember = (workspaceMembers || []).find(m => m.name === aName || m.full_name === aName || String(m.id) === String(aName))
                 || ((aName === (user?.full_name || user?.name) || aName === `${user?.full_name || user?.name} (PM)`) ? user : null);
-              return { ...t, assignee_id: matchedMember?.id || t.assignee_id };
+              const isInLocalActive = combinedLocalActive.some(at => isSameTaskRef(at, t));
+              const isInLocalBacklog = [...currentBacklog, ...currentBoardBacklog].some(bt => isSameTaskRef(bt, t));
+              const sprint_scope = isInLocalActive ? 'active' : (isInLocalBacklog ? 'backlog' : (t.sprint_scope || 'overall'));
+              return { ...t, assignee_id: matchedMember?.id || t.assignee_id, sprint_scope };
             });
 
             api.projects.syncWorkspaceTasks(targetWsId, enrichedUnsynced)
               .then(syncRes => {
+                let updatedActiveList = combinedLocalActive;
                 if (syncRes && Array.isArray(syncRes.synced)) {
                   const idMap = new Map();
                   syncRes.synced.forEach(s => {
@@ -1289,6 +1405,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                     const mappedId = idMap.get(String(item.id));
                     return mappedId ? { ...item, id: mappedId, serverId: mappedId, syncStatus: 'synced' } : item;
                   });
+                  updatedActiveList = updateIds(combinedLocalActive);
                   setListTasks(prev => {
                     const next = updateIds(prev);
                     try { window.localStorage.setItem(`pmpulse_listTasks_${targetWsId}`, JSON.stringify(next)); } catch (e) {}
@@ -1321,6 +1438,14 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                     })
                     .catch(() => {});
                 }
+                if (updatedActiveList.length > 0) {
+                  api.projects.updateSprint(targetWsId, {
+                    sprintConfig: data.sprintConfig || localSprintCfg || undefined,
+                    activeTasks: updatedActiveList,
+                    backlogTasks: [...currentBacklog, ...currentBoardBacklog],
+                    resetExistingActiveToOverall: true,
+                  }).catch(() => {});
+                }
               })
               .catch(err => {
                 console.error("Auto-sync existing local tasks error:", err);
@@ -1333,6 +1458,18 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                 setBoardBacklogTasks(prev => markFailed(prev));
                 setSprintBacklogTasks(prev => markFailed(prev));
               });
+          } else if (combinedLocalActive.length > 0) {
+            const hasDbMismatch =
+              dbActiveTasks.length !== combinedLocalActive.length ||
+              combinedLocalActive.some(at => !dbActiveTasks.some(dbT => isSameTaskRef(at, dbT)));
+            if (hasDbMismatch) {
+              api.projects.updateSprint(targetWsId, {
+                sprintConfig: data.sprintConfig || localSprintCfg || undefined,
+                activeTasks: combinedLocalActive,
+                backlogTasks: [...currentBacklog, ...currentBoardBacklog],
+                resetExistingActiveToOverall: true,
+              }).catch(() => {});
+            }
           }
 
           const reconciled = data.tasks.map(t => {
@@ -1455,22 +1592,34 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     const config = {
       start: formatDate(startDate),
       end: formatDate(endDate),
+      startDateISO: startDate.toISOString(),
+      endDateISO: endDate.toISOString(),
+      startTimestamp: startDate.getTime(),
       endTimestamp: endDate.getTime(),
+      weeks,
       isCompleted: false
     };
     setSprintConfig(config);
     try {
       if (selectedWorkspace?.id) {
         window.localStorage.setItem(`pmpulse_sprintConfig_${selectedWorkspace.id}`, JSON.stringify(config));
+        api.projects.updateSprint(selectedWorkspace.id, {
+          sprintConfig: config,
+          activeTasks: [...listTasks, ...boardTasks],
+          backlogTasks: [...sprintBacklogTasks, ...boardBacklogTasks],
+        }).catch(err => console.error('Failed to sync sprint dates:', err));
       }
     } catch (e) {}
     setIsSprintSetupOpen(false);
     setIsCreationSourceModalOpen(true);
   };
 
-  const handleInitiateTaskCreation = (origin = 'list', targetCol = 'To Do') => {
+  const handleInitiateTaskCreation = (origin = 'list', targetCol = 'To Do', prefillFields = null) => {
     setPullOrigin(origin);
     setTargetBoardColumn(targetCol);
+    if (prefillFields && typeof prefillFields === 'object') {
+      setListTaskForm(prev => ({ ...prev, status: targetCol || prev.status, ...prefillFields }));
+    }
 
     const expired = isSprintExpired(sprintConfig);
     if (!sprintConfig || sprintConfig.isCompleted || expired) {
@@ -1499,6 +1648,14 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     if (destination === 'list') setListTasks(prev => [...prev, ...formattedTasks]);
     if (destination === 'board') setBoardTasks(prev => [...prev, ...formattedTasks]);
     if (destination === 'boardBacklog' || destination === 'backlog') setBoardBacklogTasks(prev => [...prev, ...formattedTasks]);
+
+    if (selectedWorkspace?.id) {
+      const isBacklogDest = destination === 'boardBacklog' || destination === 'backlog';
+      api.projects.updateSprint(selectedWorkspace.id, {
+        activeTasks: !isBacklogDest ? formattedTasks : undefined,
+        backlogTasks: isBacklogDest ? formattedTasks : undefined,
+      }).catch(() => {});
+    }
 
     // Cleanup state
     setActionModalTasks(null);
@@ -1538,6 +1695,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       const nextSprintBacklog = sprintBacklogTasks.filter(t => String(t.id) !== String(task.id) && (!task.key || t.key !== task.key));
       setSprintBacklogTasks(nextSprintBacklog);
       try { window.localStorage.setItem(`pmpulse_sprintBacklogTasks_${wsId}`, JSON.stringify(nextSprintBacklog)); } catch (e) {}
+
+      api.projects.updateSprint(wsId, { activeTasks: [task] }).catch(() => {});
     } else {
       let nextList = [...listTasks];
       if (!nextList.some(t => String(t.id) === String(task.id) || (t.key && t.key === task.key))) {
@@ -1552,6 +1711,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       const nextBoardBacklog = boardBacklogTasks.filter(t => String(t.id) !== String(task.id) && (!task.key || t.key !== task.key));
       setBoardBacklogTasks(nextBoardBacklog);
       try { window.localStorage.setItem(`pmpulse_boardBacklogTasks_${wsId}`, JSON.stringify(nextBoardBacklog)); } catch (e) {}
+
+      api.projects.updateSprint(wsId, { activeTasks: [task] }).catch(() => {});
     }
   };
 
@@ -1717,7 +1878,9 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     e.preventDefault();
     const newKey = `VVM-${workspaceTasks.length + 1}`;
     const newId = Date.now();
-    let sprintTask = { ...listTaskForm, id: newId, key: newKey, task_key: newKey };
+    const isBacklogOrigin = pullOrigin === 'boardBacklog' || pullOrigin === 'backlog';
+    const targetScope = isBacklogOrigin ? 'backlog' : 'active';
+    let sprintTask = { ...listTaskForm, id: newId, key: newKey, task_key: newKey, sprint_scope: targetScope };
     
     const todayDate = new Date().toLocaleDateString('en-GB');
     let backlogTask = {
@@ -1737,7 +1900,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
         'Added ': todayDate, 
         'id': newId,
         'key': newKey,
-        'task_key': newKey
+        'task_key': newKey,
+        'sprint_scope': targetScope
     };
 
     const matchedMember = (workspaceMembers || []).find(m => m.name === listTaskForm.assignee || m.full_name === listTaskForm.assignee || String(m.id) === String(listTaskForm.assignee))
@@ -1811,7 +1975,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     e.preventDefault();
   };
 
-  const handleDrop = (e, destinationDroppableId, targetColumnName) => {
+  const handleDrop = (e, destinationDroppableId, targetColumnName, targetGroup = null) => {
     e.preventDefault();
     const taskId = dragInfo?.id || draggedTaskId;
     if (!taskId) return;
@@ -1824,41 +1988,79 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       ? boardColumns.find(c => `backlog-${c.toLowerCase().replace(' ', '')}` === destinationDroppableId) || destinationDroppableId.replace('backlog-', '')
       : destinationDroppableId);
 
+    const movedTask = boardTasks.find(t => t.id === taskId) || boardBacklogTasks.find(t => t.id === taskId) || workspaceTasks.find(t => t.id === taskId);
+    const groupField = targetGroup?.field && ['assignee', 'type', 'priority', 'dueDate'].includes(targetGroup.field) ? targetGroup.field : null;
+    const rawGroupVal = targetGroup?.value;
+    const nextGroupVal = groupField === 'dueDate'
+      ? (rawGroupVal === 'No Due Date' ? '' : rawGroupVal)
+      : rawGroupVal;
+    const shouldUpdateGroupField = Boolean(groupField && getTaskFieldDisplayValue(movedTask, groupField) !== rawGroupVal);
+
+    const applyMovedPatch = (task, includeWsKeys = false) => {
+      const next = { ...task, status: targetStatus };
+      if (includeWsKeys) next['Status'] = targetStatus;
+      if (shouldUpdateGroupField) {
+        next[groupField] = nextGroupVal;
+        if (includeWsKeys) {
+          if (groupField === 'assignee') next['Responsible'] = nextGroupVal;
+          if (groupField === 'type') next['Type'] = nextGroupVal;
+          if (groupField === 'priority') next['Priority'] = nextGroupVal;
+          if (groupField === 'dueDate') {
+            next['Completed'] = nextGroupVal;
+            next.due_date = nextGroupVal;
+          }
+        }
+      }
+      return next;
+    };
+
     if (!isSourceBacklog && !isDestBacklog) {
-      setBoardTasks(prev => prev.map(task => task.id === taskId ? { ...task, status: targetStatus } : task));
+      setBoardTasks(prev => prev.map(task => task.id === taskId ? applyMovedPatch(task) : task));
     } else if (isSourceBacklog && isDestBacklog) {
-      setBoardBacklogTasks(prev => prev.map(task => task.id === taskId ? { ...task, status: targetStatus } : task));
+      setBoardBacklogTasks(prev => prev.map(task => task.id === taskId ? applyMovedPatch(task) : task));
     } else if (!isSourceBacklog && isDestBacklog) {
       const taskToMove = boardTasks.find(t => t.id === taskId);
       if (taskToMove) {
         setBoardTasks(prev => prev.filter(t => t.id !== taskId));
-        setBoardBacklogTasks(prev => [...prev, { ...taskToMove, status: targetStatus }]);
+        setBoardBacklogTasks(prev => [...prev, applyMovedPatch(taskToMove)]);
       }
     } else if (isSourceBacklog && !isDestBacklog) {
       const taskToMove = boardBacklogTasks.find(t => t.id === taskId);
       if (taskToMove) {
         setBoardBacklogTasks(prev => prev.filter(t => t.id !== taskId));
-        setBoardTasks(prev => [...prev, { ...taskToMove, status: targetStatus }]);
+        setBoardTasks(prev => [...prev, applyMovedPatch(taskToMove)]);
       }
     }
+    if (shouldUpdateGroupField) {
+      setListTasks(prev => prev.map(task => task.id === taskId ? { ...task, [groupField]: nextGroupVal } : task));
+      setSprintBacklogTasks(prev => prev.map(task => task.id === taskId ? { ...task, [groupField]: nextGroupVal } : task));
+    }
 
-    // Sync in-memory workspaceTasks so Overall Tasks reflects new status immediately
+    // Sync in-memory workspaceTasks so Overall Tasks reflects new status & grouped field immediately
     setWorkspaceTasks(prev => prev.map(t => {
       if (t.id === taskId || (t.key && (boardTasks.find(bt => bt.id === taskId)?.key === t.key || boardBacklogTasks.find(bt => bt.id === taskId)?.key === t.key))) {
-        return { ...t, status: targetStatus, 'Status': targetStatus };
+        return applyMovedPatch(t, true);
       }
       return t;
     }));
 
-    // Fire-and-forget sync drag-and-drop status to database
+    // Fire-and-forget sync drag-and-drop status (and optional grouped field) to database
     if (selectedWorkspace?.id) {
-      const movedTask = boardTasks.find(t => t.id === taskId) || boardBacklogTasks.find(t => t.id === taskId) || workspaceTasks.find(t => t.id === taskId);
       const effectiveDbId = movedTask?.serverId || taskId;
-      api.projects.updateWorkspaceTask(selectedWorkspace.id, effectiveDbId, {
+      const updatePayload = {
         status: targetStatus,
         title: movedTask?.title || movedTask?.description || movedTask?.task || movedTask?.['Issue / Task / Enhancement'],
         key: movedTask?.key || movedTask?.task_key
-      }).then(res => {
+      };
+      if (shouldUpdateGroupField) {
+        updatePayload[groupField] = nextGroupVal;
+        if (groupField === 'assignee') {
+          const matchedMember = (workspaceMembers || []).find(m => m.name === nextGroupVal || m.full_name === nextGroupVal)
+            || ((nextGroupVal === (user?.full_name || user?.name) || nextGroupVal === `${user?.full_name || user?.name} (PM)`) ? user : null);
+          updatePayload.assignee_id = matchedMember?.id ?? null;
+        }
+      }
+      api.projects.updateWorkspaceTask(selectedWorkspace.id, effectiveDbId, updatePayload).then(res => {
         const updateTaskSuccess = (t) => (t.id === taskId || (t.key && movedTask?.key && t.key === movedTask.key)) ? { ...t, syncStatus: 'synced' } : t;
         setBoardTasks(prev => prev.map(updateTaskSuccess));
         setBoardBacklogTasks(prev => prev.map(updateTaskSuccess));
@@ -1990,7 +2192,9 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     setListTasks([]);
     setBoardTasks([]);
 
-    const updatedConfig = sprintConfig ? { ...sprintConfig, isCompleted: true } : { isCompleted: true };
+    const updatedConfig = sprintConfig
+      ? { ...sprintConfig, isCompleted: true, completedAt: new Date().toISOString() }
+      : { isCompleted: true, completedAt: new Date().toISOString() };
     setSprintConfig(updatedConfig);
 
     // 5. Persist synchronized sprint state across List, Board, and Backlogs
@@ -2000,6 +2204,11 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       window.localStorage.setItem(`pmpulse_sprintBacklogTasks_${wsId}`, JSON.stringify(nextSprintBacklog));
       window.localStorage.setItem(`pmpulse_boardBacklogTasks_${wsId}`, JSON.stringify(nextBoardBacklog));
       window.localStorage.setItem(`pmpulse_sprintConfig_${wsId}`, JSON.stringify(updatedConfig));
+      api.projects.updateSprint(wsId, {
+        sprintConfig: updatedConfig,
+        archiveAllActiveToBacklog: true,
+        backlogTasks: [...nextSprintBacklog, ...nextBoardBacklog],
+      }).catch(err => console.error('Failed to persist completed sprint:', err));
     } catch (e) {
       console.error('Failed to persist completed active sprint', e);
     }
@@ -2307,6 +2516,39 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     return ['Unassigned', pmLabel, ...uniqueTeam];
   }, [user, currentUser, workspaceMembers]);
 
+  const groupMetaOpts = useMemo(() => ({
+    dynamicAssignees,
+    taskTypes,
+    taskStatuses,
+  }), [dynamicAssignees, taskTypes, taskStatuses]);
+
+  const groupedActiveList = useMemo(
+    () => groupTasksByField(filteredListTasks, activeListGroupBy, groupMetaOpts),
+    [filteredListTasks, activeListGroupBy, groupMetaOpts]
+  );
+  const groupedBacklogList = useMemo(
+    () => groupTasksByField(filteredSprintBacklogTasks, backlogListGroupBy, groupMetaOpts),
+    [filteredSprintBacklogTasks, backlogListGroupBy, groupMetaOpts]
+  );
+  const groupedActiveBoard = useMemo(
+    () => groupTasksByField(filteredBoardTasks, activeBoardGroupBy, { ...groupMetaOpts, includeEmptyAssignees: true }),
+    [filteredBoardTasks, activeBoardGroupBy, groupMetaOpts]
+  );
+  const groupedBacklogBoard = useMemo(
+    () => groupTasksByField(filteredBoardBacklogTasks, backlogBoardGroupBy, { ...groupMetaOpts, includeEmptyAssignees: true }),
+    [filteredBoardBacklogTasks, backlogBoardGroupBy, groupMetaOpts]
+  );
+
+  const getGroupPrefill = (group) => {
+    if (!group?.field) return null;
+    if (group.field === 'assignee') return { assignee: group.value === 'Unassigned' ? '' : group.value };
+    if (group.field === 'type') return { type: group.value };
+    if (group.field === 'status') return { status: group.value };
+    if (group.field === 'priority') return { priority: group.value };
+    if (group.field === 'dueDate') return { dueDate: group.value === 'No Due Date' ? '' : group.value };
+    return null;
+  };
+
   const handleSaveDraftTask = async () => {
     if (!draftTask.title.trim()) {
       setDraftTask({ columnId: null, boardType: null, title: '', assignee: 'Unassigned', dueDate: '' });
@@ -2349,7 +2591,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       'Added ': todayDate,
       'id': newId,
       'key': newKey,
-      'task_key': newKey
+      'task_key': newKey,
+      'sprint_scope': draftTask.boardType === 'active' ? 'active' : 'backlog'
     };
 
     const matchedMember = (workspaceMembers || []).find(m => m.name === draftTask.assignee || m.full_name === draftTask.assignee || String(m.id) === String(draftTask.assignee))
@@ -2413,7 +2656,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     if (typeof targetId === 'number' && targetId < 1000000000) {
       api.projects.updateWorkspaceTask(wsId, targetId, {
         status: task.status,
-        title: task.taskName || task.description || task.title || task.task,
+        title: getSprintTaskTitle(task),
         dueDate: task.dueDate,
         priority: task.priority,
         type: task.type,
@@ -2446,7 +2689,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       }).catch(err => console.error("Retry sync failed:", err));
     } else {
       const payload = {
-        title: task.taskName || task.description || task.title || task.task,
+        title: getSprintTaskTitle(task),
         status: task.status || 'To Do',
         assignee: task.assignee,
         assignee_id: task.assignee_id,
@@ -2757,24 +3000,21 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
 
           {/* Shared Active Sprint Banner across List & Board views */}
           {(activeView === 'list' || activeView === 'board') && (
-            <div className="w-full max-w-full box-border flex flex-col md:flex-row md:items-center justify-between px-5 py-3 mb-6 bg-slate-100 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-700/50 rounded-lg shadow-sm">
-              <div>
-                <h2 className="text-md font-semibold text-slate-900 dark:text-white">Active Sprint</h2>
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  {sprintConfig ? `${sprintConfig.start} — ${sprintConfig.end}${sprintConfig.isCompleted ? ' (Completed)' : ''}` : '07 Sept 2026 — 14 Sept 2026'}
-                </span>
-              </div>
-
-              <div className="mt-3 md:mt-0">
-                <button
-                  type="button"
-                  onClick={handleCompleteActiveSprint}
-                  className="text-sm bg-slate-800 hover:bg-slate-900 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-medium px-4 py-1.5 rounded-md shadow-sm transition-colors cursor-pointer"
-                >
-                  Complete Active Sprint
-                </button>
-              </div>
-            </div>
+            <ActiveSprintBanner
+              sprintConfig={sprintConfig}
+              activeTasks={[...listTasks, ...boardTasks]}
+              currentUser={currentUser || user}
+              projectLogs={myProjectLogs}
+              logsLoading={myProjectLogsLoading}
+              onOpenDailyLogs={
+                typeof onNavigateTab === 'function' && selectedWorkspace?.id
+                  ? () => onNavigateTab('pm_daily_logs', selectedWorkspace.id)
+                  : undefined
+              }
+              onCompleteSprint={handleCompleteActiveSprint}
+              onConfigureSprint={() => setIsSprintSetupOpen(true)}
+              canManageSprint
+            />
           )}
 
           {/* The 'OverallTasks' Render Block */}
@@ -3157,43 +3397,78 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           {/* The 'List' Render Block */}
           {activeView === 'list' && (
             <>
+              <TodaysPriorityStrip
+                isOpen={mySprintFocus}
+                focusedTasks={mySprintFocusTasksAll}
+                onClearFocus={() => setMySprintFocus(false)}
+              />
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-sm flex flex-col min-h-[400px]">
-              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between flex-wrap gap-3">
                   <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Active tasks</h2>
 
-                  {/* Filter with Anchored Jira-style TaskFilterPanel */}
-                  <div className="relative">
+                  {/* Filter & Group Toolbar (Jira-style) */}
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
-                      ref={activeListFilterBtnRef}
                       type="button"
-                      onClick={() => setIsActiveListFilterOpen(prev => !prev)}
-                      className={`border rounded-md px-3.5 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
-                        isActiveListFilterOpen || activeListFilterCount > 0
-                          ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 border-blue-500 dark:border-blue-500 shadow-sm'
+                      onClick={() => setMySprintFocus(prev => !prev)}
+                      aria-pressed={mySprintFocus}
+                      title="Filter strictly to active sprint tasks assigned to you, pinning tasks due today or within 48 hours"
+                      className={`border rounded-md px-3 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
+                        mySprintFocus
+                          ? 'bg-amber-500/15 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500 shadow-sm'
                           : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
                       }`}
-                      title={isActiveListFilterOpen ? "Close filters" : "Open filter panel"}
                     >
-                      <ListFilter className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                      <span>Filter</span>
-                      {activeListFilterCount > 0 && (
-                        <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center -mr-0.5">
-                          {activeListFilterCount}
+                      <Target className={`w-4 h-4 ${mySprintFocus ? 'text-amber-600 dark:text-amber-400' : 'text-slate-600 dark:text-slate-400'}`} />
+                      <span>My Sprint Focus</span>
+                      {mySprintUrgentCount > 0 ? (
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                          {mySprintUrgentCount} &le;48h
                         </span>
-                      )}
+                      ) : mySprintFocusTasksAll.length > 0 ? (
+                        <span className="px-1.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold">
+                          {mySprintFocusTasksAll.length}
+                        </span>
+                      ) : null}
                     </button>
+                    <div className="relative">
+                      <button
+                        ref={activeListFilterBtnRef}
+                        type="button"
+                        onClick={() => setIsActiveListFilterOpen(prev => !prev)}
+                        className={`border rounded-md px-3.5 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
+                          isActiveListFilterOpen || activeListFilterCount > 0
+                            ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 border-blue-500 dark:border-blue-500 shadow-sm'
+                            : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                        }`}
+                        title={isActiveListFilterOpen ? "Close filters" : "Open filter panel"}
+                      >
+                        <ListFilter className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+                        <span>Filter</span>
+                        {activeListFilterCount > 0 && (
+                          <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center -mr-0.5">
+                            {activeListFilterCount}
+                          </span>
+                        )}
+                      </button>
 
-                    <TaskFilterPanel
-                      isOpen={isActiveListFilterOpen}
-                      onClose={() => setIsActiveListFilterOpen(false)}
-                      filters={activeListFilters}
-                      onChange={setActiveListFilters}
-                      buttonRef={activeListFilterBtnRef}
-                      taskTypes={taskTypes}
-                      taskStatuses={taskStatuses}
-                      onAddType={handleAddCustomType}
-                      onAddStatus={handleAddCustomStatus}
-                      dynamicAssignees={dynamicAssignees}
+                      <TaskFilterPanel
+                        isOpen={isActiveListFilterOpen}
+                        onClose={() => setIsActiveListFilterOpen(false)}
+                        filters={activeListFilters}
+                        onChange={setActiveListFilters}
+                        buttonRef={activeListFilterBtnRef}
+                        taskTypes={taskTypes}
+                        taskStatuses={taskStatuses}
+                        onAddType={handleAddCustomType}
+                        onAddStatus={handleAddCustomStatus}
+                        dynamicAssignees={dynamicAssignees}
+                      />
+                    </div>
+                    <TaskGroupButton
+                      value={activeListGroupBy}
+                      onChange={setActiveListGroupBy}
+                      fields={LIST_GROUP_FIELDS}
                     />
                   </div>
               </div>
@@ -3220,8 +3495,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             : 'No active tasks match the current filter criteria.'}
                         </td>
                       </tr>
-                    ) : (
-                      filteredListTasks.map((task) => (
+                    ) : (() => {
+                      const renderActiveListRow = (task) => (
                         <tr key={task.id || task.key} className={`transition-colors group ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'row')} ${editingTaskId === task.id ? 'editing-active' : ''}`}>
                           
                           {/* Type: Dynamic Dropdown */}
@@ -3256,17 +3531,19 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             </span>
                           </td>
                           
-                          {/* Task / Description: Text Input */}
+                          {/* Task / Title: Text Input */}
                           <td className="px-2 py-2 w-full max-w-md">
                             {editingTaskId === task.id ? (
                               <input 
                                 type="text" 
-                                value={task.description || task.task || ''} 
-                                onChange={(e) => handleInlineUpdate(task.id, 'description', e.target.value)}
+                                value={getSprintTaskTitle(task)} 
+                                onChange={(e) => handleInlineUpdate(task.id, 'title', e.target.value)}
                                 className="w-full bg-transparent border-none text-slate-700 dark:text-slate-300 text-sm py-1 px-2 rounded hover:bg-slate-200 dark:hover:bg-slate-700 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-yellow-500 outline-none truncate"
                               />
                             ) : (
-                              <span className="text-slate-700 dark:text-slate-300 text-sm py-1 px-2 truncate block max-w-md">{task.description || task.task || '—'}</span>
+                              <span className="text-slate-700 dark:text-slate-300 text-sm py-1 px-2 truncate block max-w-md" title={getSprintTaskTitle(task) || undefined}>
+                                {getSprintTaskTitle(task) || '—'}
+                              </span>
                             )}
                           </td>
                           
@@ -3365,8 +3642,18 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                           </td>
                           
                         </tr>
-                      ))
-                    )}
+                      );
+                      return activeListGroupBy ? (
+                        <TaskGroupedTableBody
+                          groups={groupedActiveList}
+                          colSpan={8}
+                          collapsedMap={collapsedGroups}
+                          onToggleGroup={toggleGroupCollapse}
+                          renderTaskRow={renderActiveListRow}
+                          onCreateInGroup={(group) => handleInitiateTaskCreation('list', group.field === 'status' ? group.value : 'To Do', getGroupPrefill(group))}
+                        />
+                      ) : filteredListTasks.map(renderActiveListRow);
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -3385,39 +3672,46 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
               <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <h2 className="text-lg font-semibold text-slate-800 dark:text-slate-100">Backlog tasks from previous sprints</h2>
 
-                {/* Filter with Anchored Jira-style TaskFilterPanel */}
-                <div className="relative">
-                  <button
-                    ref={backlogListFilterBtnRef}
-                    type="button"
-                    onClick={() => setIsBacklogListFilterOpen(prev => !prev)}
-                    className={`border rounded-md px-3.5 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
-                      isBacklogListFilterOpen || backlogListFilterCount > 0
-                        ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 border-blue-500 dark:border-blue-500 shadow-sm'
-                        : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                    }`}
-                    title={isBacklogListFilterOpen ? "Close filters" : "Open filter panel"}
-                  >
-                    <ListFilter className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                    <span>Filter</span>
-                    {backlogListFilterCount > 0 && (
-                      <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center -mr-0.5">
-                        {backlogListFilterCount}
-                      </span>
-                    )}
-                  </button>
+                {/* Filter & Group Toolbar */}
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <button
+                      ref={backlogListFilterBtnRef}
+                      type="button"
+                      onClick={() => setIsBacklogListFilterOpen(prev => !prev)}
+                      className={`border rounded-md px-3.5 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
+                        isBacklogListFilterOpen || backlogListFilterCount > 0
+                          ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 border-blue-500 dark:border-blue-500 shadow-sm'
+                          : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                      }`}
+                      title={isBacklogListFilterOpen ? "Close filters" : "Open filter panel"}
+                    >
+                      <ListFilter className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+                      <span>Filter</span>
+                      {backlogListFilterCount > 0 && (
+                        <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center -mr-0.5">
+                          {backlogListFilterCount}
+                        </span>
+                      )}
+                    </button>
 
-                  <TaskFilterPanel
-                    isOpen={isBacklogListFilterOpen}
-                    onClose={() => setIsBacklogListFilterOpen(false)}
-                    filters={backlogListFilters}
-                    onChange={setBacklogListFilters}
-                    buttonRef={backlogListFilterBtnRef}
-                    taskTypes={taskTypes}
-                    taskStatuses={taskStatuses}
-                    onAddType={handleAddCustomType}
-                    onAddStatus={handleAddCustomStatus}
-                    dynamicAssignees={dynamicAssignees}
+                    <TaskFilterPanel
+                      isOpen={isBacklogListFilterOpen}
+                      onClose={() => setIsBacklogListFilterOpen(false)}
+                      filters={backlogListFilters}
+                      onChange={setBacklogListFilters}
+                      buttonRef={backlogListFilterBtnRef}
+                      taskTypes={taskTypes}
+                      taskStatuses={taskStatuses}
+                      onAddType={handleAddCustomType}
+                      onAddStatus={handleAddCustomStatus}
+                      dynamicAssignees={dynamicAssignees}
+                    />
+                  </div>
+                  <TaskGroupButton
+                    value={backlogListGroupBy}
+                    onChange={setBacklogListGroupBy}
+                    fields={LIST_GROUP_FIELDS}
                   />
                 </div>
               </div>
@@ -3445,8 +3739,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             : 'No backlog tasks match the current filter criteria.'}
                         </td>
                       </tr>
-                    ) : (
-                      filteredSprintBacklogTasks.map((task, index) => (
+                    ) : (() => {
+                      const renderBacklogListRow = (task, index) => (
                         <tr key={task.id || task.key || `backlog-${index}`} className={`transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'row')}`}>
                           <td className="px-4 py-3 font-medium text-slate-700 dark:text-slate-300">{task.type || 'Task'}</td>
                           <td className="px-4 py-3 text-blue-600 dark:text-blue-400">
@@ -3463,7 +3757,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                               )}
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{task.description || task.task}</td>
+                          <td className="px-4 py-3 text-slate-700 dark:text-slate-300">{getSprintTaskTitle(task) || '—'}</td>
                           <td className="px-4 py-3">
                             <span className="px-2 py-1 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 rounded text-xs">{task.status || 'To Do'}</span>
                           </td>
@@ -3476,8 +3770,17 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             </span>
                           </td>
                         </tr>
-                      ))
-                    )}
+                      );
+                      return backlogListGroupBy ? (
+                        <TaskGroupedTableBody
+                          groups={groupedBacklogList}
+                          colSpan={8}
+                          collapsedMap={collapsedGroups}
+                          onToggleGroup={toggleGroupCollapse}
+                          renderTaskRow={renderBacklogListRow}
+                        />
+                      ) : filteredSprintBacklogTasks.map(renderBacklogListRow);
+                    })()}
                   </tbody>
                 </table>
               </div>
@@ -3488,8 +3791,36 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           {/* The 'Board' Render Block */}
           {activeView === 'board' && (
             <>
-              {/* Filter just below the Active Sprint div in the board view */}
-              <div className="flex items-center justify-start mb-4">
+              <TodaysPriorityStrip
+                isOpen={mySprintFocus}
+                focusedTasks={mySprintFocusTasksAll}
+                onClearFocus={() => setMySprintFocus(false)}
+              />
+              {/* Filter & Group Toolbar just below Active Sprint div in board view */}
+              <div className="flex items-center justify-start gap-2 mb-4 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setMySprintFocus(prev => !prev)}
+                  aria-pressed={mySprintFocus}
+                  title="Filter strictly to active sprint tasks assigned to you, pinning tasks due today or within 48 hours"
+                  className={`border rounded-md px-3 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
+                    mySprintFocus
+                      ? 'bg-amber-500/15 dark:bg-amber-500/20 text-amber-700 dark:text-amber-300 border-amber-500 shadow-sm'
+                      : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                  }`}
+                >
+                  <Target className={`w-4 h-4 ${mySprintFocus ? 'text-amber-600 dark:text-amber-400' : 'text-slate-600 dark:text-slate-400'}`} />
+                  <span>My Sprint Focus</span>
+                  {mySprintUrgentCount > 0 ? (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-bold">
+                      {mySprintUrgentCount} &le;48h
+                    </span>
+                  ) : mySprintFocusTasksAll.length > 0 ? (
+                    <span className="px-1.5 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold">
+                      {mySprintFocusTasksAll.length}
+                    </span>
+                  ) : null}
+                </button>
                 <div className="relative">
                   <button
                     ref={activeBoardFilterBtnRef}
@@ -3525,135 +3856,165 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                     align="left"
                   />
                 </div>
+                <TaskGroupButton
+                  value={activeBoardGroupBy}
+                  onChange={setActiveBoardGroupBy}
+                  fields={BOARD_GROUP_FIELDS}
+                  align="left"
+                />
               </div>
 
-              <div className="flex gap-4 overflow-x-auto pb-4 pt-2 h-full min-h-[600px] items-start">
-              {boardColumns.map(column => (
-                <div key={column} onDragOver={handleDragOver} onDrop={(e) => handleDrop(e, column, column)} className="min-w-[280px] w-[280px] bg-slate-50 dark:bg-slate-800/40 rounded-xl p-3 flex flex-col gap-3 border border-slate-200/60 dark:border-slate-700/30">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">{column}</h3>
-                    <span className="bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400 text-xs px-2 py-0.5 rounded-full">
-                      {filteredBoardTasks.filter(t => t.status === column).length}
-                    </span>
-                  </div>
-                  
-                  {filteredBoardTasks.filter(t => t.status === column).length === 0 ? (
-                    <div className="flex flex-col items-center justify-center text-center p-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-                      <div className="w-10 h-10 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-3">
-                        <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"></path></svg>
-                      </div>
-                      <p className="text-sm font-semibold mb-1 text-slate-700 dark:text-slate-200">No work items</p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">Create a work item to get started. Work will appear here.</p>
-                    </div>
-                  ) : (
-                    filteredBoardTasks.filter(t => t.status === column).map(task => (
-                      <div 
-                        key={task.id} 
-                        draggable 
-                        onDragStart={(e) => handleDragStart(e, task.id, column)}
-                        className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
+              {(() => {
+                const renderPMBoardCard = (task, sourceDroppableId) => (
+                  <div 
+                    key={task.id} 
+                    draggable 
+                    onDragStart={(e) => handleDragStart(e, task.id, sourceDroppableId)}
+                    className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
+                  >
+                    {/* Three-dots Action Menu */}
+                    <div className="absolute top-2 right-2 action-menu-container z-20">
+                      <button
+                        onClick={(e) => handleToggleActionMenu(e, task.id)}
+                        className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700/50 rounded transition-colors"
                       >
-                        {/* Three-dots Action Menu */}
-                        <div className="absolute top-2 right-2 action-menu-container z-20">
+                        <MoreHorizontal size={16} />
+                      </button>
+                      {activeDropdownId === task.id && (
+                        <div className="absolute right-0 mt-1 w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md shadow-xl z-50 overflow-hidden text-left">
                           <button
-                            onClick={(e) => handleToggleActionMenu(e, task.id)}
-                            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700/50 rounded transition-colors"
+                            onClick={(e) => handleOpenBoardEditModal(e, task)}
+                            className="w-full px-4 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
                           >
-                            <MoreHorizontal size={16} />
+                            <Edit2 size={14} /> Edit
                           </button>
-                          {activeDropdownId === task.id && (
-                            <div className="absolute right-0 mt-1 w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md shadow-xl z-50 overflow-hidden text-left">
-                              <button
-                                onClick={(e) => handleOpenBoardEditModal(e, task)}
-                                className="w-full px-4 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
-                              >
-                                <Edit2 size={14} /> Edit
-                              </button>
-                              <button
-                                onClick={(e) => handleDeleteTask(e, task.id)}
-                                className="w-full px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
-                              >
-                                <Trash2 size={14} /> Delete
+                          <button
+                            onClick={(e) => handleDeleteTask(e, task.id)}
+                            className="w-full px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
+                          >
+                            <Trash2 size={14} /> Delete
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-sm font-medium text-slate-900 dark:text-white mb-2 pr-6" onClick={() => setSelectedTaskModal(task)} style={{cursor:'pointer'}}>{getSprintTaskTitle(task) || 'Untitled Task'}</div>
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{task.key || task.id}</span>
+                        {task.syncStatus === 'failed' && (
+                          <span 
+                            onClick={(e) => handleRetryTaskSync(e, task)}
+                            title="Not saved to database — click to retry" 
+                            className="inline-flex items-center text-amber-500 hover:text-amber-600 dark:text-amber-400 cursor-pointer shrink-0"
+                          >
+                            <AlertTriangle size={12} />
+                          </span>
+                        )}
+                      </span>
+                      {task.assignee && task.assignee !== 'Unassigned' && (
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">{task.assignee}</span>
+                      )}
+                    </div>
+                  </div>
+                );
+
+                return activeBoardGroupBy ? (
+                  <TaskBoardSwimlanes
+                    groups={groupedActiveBoard}
+                    boardColumns={boardColumns}
+                    collapsedMap={collapsedGroups}
+                    onToggleGroup={toggleGroupCollapse}
+                    onDragOver={handleDragOver}
+                    onDropInGroup={(e, dropId, col, group) => handleDrop(e, dropId, col, group)}
+                    renderTaskCard={renderPMBoardCard}
+                    renderColumnFooter={(column, group) => (
+                      <button
+                        onClick={() => handleInitiateTaskCreation('board', column, getGroupPrefill(group))}
+                        className="flex items-center gap-2 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/50 hover:text-slate-800 dark:hover:text-slate-200 p-2 rounded-md w-full mt-1 transition-colors text-xs font-medium cursor-pointer"
+                      >
+                        <span>+</span> Create
+                      </button>
+                    )}
+                  />
+                ) : (
+                  <div className="flex gap-4 overflow-x-auto pb-4 pt-2 h-full min-h-[600px] items-start">
+                    {boardColumns.map(column => (
+                      <div key={column} onDragOver={handleDragOver} onDrop={(e) => handleDrop(e, column, column)} className="min-w-[280px] w-[280px] bg-slate-50 dark:bg-slate-800/40 rounded-xl p-3 flex flex-col gap-3 border border-slate-200/60 dark:border-slate-700/30">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">{column}</h3>
+                          <span className="bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400 text-xs px-2 py-0.5 rounded-full">
+                            {filteredBoardTasks.filter(t => t.status === column).length}
+                          </span>
+                        </div>
+                        
+                        {filteredBoardTasks.filter(t => t.status === column).length === 0 ? (
+                          <div className="flex flex-col items-center justify-center text-center p-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                            <div className="w-10 h-10 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-3">
+                              <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"></path></svg>
+                            </div>
+                            <p className="text-sm font-semibold mb-1 text-slate-700 dark:text-slate-200">No work items</p>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">Create a work item to get started. Work will appear here.</p>
+                          </div>
+                        ) : (
+                          filteredBoardTasks.filter(t => t.status === column).map(task => renderPMBoardCard(task, column))
+                        )}
+                        {/* Inside the Kanban Column Mapping, at the bottom of the task list */}
+                        {draftTask.columnId === column && draftTask.boardType === 'active' ? (
+                          <div className="bg-white dark:bg-slate-800 border-2 border-blue-500 rounded-lg p-3 mt-2 shadow-lg">
+                            <textarea 
+                              autoFocus
+                              placeholder="What needs to be done?"
+                              className="w-full bg-transparent text-sm text-slate-900 dark:text-white resize-none outline-none mb-3"
+                              rows={2}
+                              value={draftTask.title}
+                              onChange={(e) => setDraftTask({...draftTask, title: e.target.value})}
+                              onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), handleSaveDraftTask())}
+                            />
+                            <div className="flex items-center justify-between">
+                              <div className="flex items-center gap-2">
+                                {/* Due Date Picker */}
+                                <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.dueDate || "Set due date"}>
+                                  <Calendar size={14} className={draftTask.dueDate ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
+                                  <input 
+                                    type="date" 
+                                    value={draftTask.dueDate}
+                                    className="absolute inset-0 opacity-0 cursor-pointer"
+                                    onChange={(e) => setDraftTask({...draftTask, dueDate: e.target.value})}
+                                  />
+                                </div>
+                                {/* Assignee Picker */}
+                                <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.assignee || "Assign member"}>
+                                  <User size={14} className={draftTask.assignee !== 'Unassigned' ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
+                                  <select 
+                                    value={draftTask.assignee}
+                                    className="absolute inset-0 opacity-0 cursor-pointer w-full"
+                                    onChange={(e) => setDraftTask({...draftTask, assignee: e.target.value})}
+                                  >
+                                    <option value="Unassigned" className="bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-300">Unassigned</option>
+                                    {dynamicAssignees && dynamicAssignees.filter(a => a !== 'Unassigned').map((assigneeName, index) => (
+                                      <option key={index} value={assigneeName} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">{assigneeName}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                              </div>
+                              <button onClick={handleSaveDraftTask} className="p-1.5 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors">
+                                <CornerDownLeft size={14} />
                               </button>
                             </div>
-                          )}
-                        </div>
-                        <div className="text-sm font-medium text-slate-900 dark:text-white mb-2 pr-6" onClick={() => setSelectedTaskModal(task)} style={{cursor:'pointer'}}>{task.taskName || task.description || task.title}</div>
-                        <div className="flex items-center justify-between text-xs text-slate-500">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span>{task.key || task.id}</span>
-                            {task.syncStatus === 'failed' && (
-                              <span 
-                                onClick={(e) => handleRetryTaskSync(e, task)}
-                                title="Not saved to database — click to retry" 
-                                className="inline-flex items-center text-amber-500 hover:text-amber-600 dark:text-amber-400 cursor-pointer shrink-0"
-                              >
-                                <AlertTriangle size={12} />
-                              </span>
-                            )}
-                          </span>
-                          {task.assignee && task.assignee !== 'Unassigned' && (
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">{task.assignee}</span>
-                          )}
-                        </div>
-                      </div>
-                    ))
-                  )}
-                  {/* Inside the Kanban Column Mapping, at the bottom of the task list */}
-                  {draftTask.columnId === column && draftTask.boardType === 'active' ? (
-                    <div className="bg-white dark:bg-slate-800 border-2 border-blue-500 rounded-lg p-3 mt-2 shadow-lg">
-                      <textarea 
-                        autoFocus
-                        placeholder="What needs to be done?"
-                        className="w-full bg-transparent text-sm text-slate-900 dark:text-white resize-none outline-none mb-3"
-                        rows={2}
-                        value={draftTask.title}
-                        onChange={(e) => setDraftTask({...draftTask, title: e.target.value})}
-                        onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), handleSaveDraftTask())}
-                      />
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2">
-                          {/* Due Date Picker (Like Screenshot 1) */}
-                          <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.dueDate || "Set due date"}>
-                            <Calendar size={14} className={draftTask.dueDate ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
-                            <input 
-                              type="date" 
-                              value={draftTask.dueDate}
-                              className="absolute inset-0 opacity-0 cursor-pointer"
-                              onChange={(e) => setDraftTask({...draftTask, dueDate: e.target.value})}
-                            />
                           </div>
-                          {/* Assignee Picker (Like Screenshot 2) */}
-                          <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.assignee || "Assign member"}>
-                            <User size={14} className={draftTask.assignee !== 'Unassigned' ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
-                            <select 
-                              value={draftTask.assignee}
-                              className="absolute inset-0 opacity-0 cursor-pointer w-full"
-                              onChange={(e) => setDraftTask({...draftTask, assignee: e.target.value})}
-                            >
-                              <option value="Unassigned" className="bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-300">Unassigned</option>
-                              {dynamicAssignees && dynamicAssignees.filter(a => a !== 'Unassigned').map((assigneeName, index) => (
-                                <option key={index} value={assigneeName} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">{assigneeName}</option>
-                              ))}
-                            </select>
-                          </div>
-                        </div>
-                        <button onClick={handleSaveDraftTask} className="p-1.5 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors">
-                          <CornerDownLeft size={14} />
-                        </button>
+                        ) : (
+                          <button 
+                            onClick={() => handleInitiateTaskCreation('board', column)}
+                            className="flex items-center gap-2 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/50 hover:text-slate-800 dark:hover:text-slate-200 p-2 rounded-md w-full mt-2 transition-colors text-sm font-medium"
+                          >
+                            <span>+</span> Create
+                          </button>
+                        )}
                       </div>
-                    </div>
-                  ) : (
-                    <button 
-                      onClick={() => handleInitiateTaskCreation('board', column)}
-                      className="flex items-center gap-2 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/50 hover:text-slate-800 dark:hover:text-slate-200 p-2 rounded-md w-full mt-2 transition-colors text-sm font-medium"
-                    >
-                      <span>+</span> Create
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
             {/* --- START BACKLOG BOARD UI --- */}
             <div className="mt-12">
@@ -3664,184 +4025,206 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                   <span className="text-xs text-slate-500 dark:text-slate-400">Staging area for upcoming sprints</span>
                 </div>
 
-                {/* Filter at opposite end of Project Backlog div */}
-                <div className="relative">
-                  <button
-                    ref={backlogBoardFilterBtnRef}
-                    type="button"
-                    onClick={() => setIsBacklogBoardFilterOpen(prev => !prev)}
-                    className={`border rounded-md px-3.5 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
-                      isBacklogBoardFilterOpen || backlogBoardFilterCount > 0
-                        ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 border-blue-500 dark:border-blue-500 shadow-sm'
-                        : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
-                    }`}
-                    title={isBacklogBoardFilterOpen ? "Close filters" : "Open filter panel"}
-                  >
-                    <ListFilter className="w-4 h-4 text-slate-600 dark:text-slate-400" />
-                    <span>Filter</span>
-                    {backlogBoardFilterCount > 0 && (
-                      <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center -mr-0.5">
-                        {backlogBoardFilterCount}
-                      </span>
-                    )}
-                  </button>
+                {/* Filter & Group Toolbar at opposite end of Project Backlog div */}
+                <div className="flex items-center gap-2">
+                  <div className="relative">
+                    <button
+                      ref={backlogBoardFilterBtnRef}
+                      type="button"
+                      onClick={() => setIsBacklogBoardFilterOpen(prev => !prev)}
+                      className={`border rounded-md px-3.5 py-1.5 text-sm font-medium flex items-center gap-2 transition-all whitespace-nowrap cursor-pointer select-none ${
+                        isBacklogBoardFilterOpen || backlogBoardFilterCount > 0
+                          ? 'bg-slate-100 dark:bg-slate-800 text-blue-600 dark:text-blue-400 border-blue-500 dark:border-blue-500 shadow-sm'
+                          : 'bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                      }`}
+                      title={isBacklogBoardFilterOpen ? "Close filters" : "Open filter panel"}
+                    >
+                      <ListFilter className="w-4 h-4 text-slate-600 dark:text-slate-400" />
+                      <span>Filter</span>
+                      {backlogBoardFilterCount > 0 && (
+                        <span className="w-4 h-4 rounded-full bg-blue-600 text-white text-[10px] font-bold flex items-center justify-center -mr-0.5">
+                          {backlogBoardFilterCount}
+                        </span>
+                      )}
+                    </button>
 
-                  <TaskFilterPanel
-                    isOpen={isBacklogBoardFilterOpen}
-                    onClose={() => setIsBacklogBoardFilterOpen(false)}
-                    filters={backlogBoardFilters}
-                    onChange={setBacklogBoardFilters}
-                    buttonRef={backlogBoardFilterBtnRef}
-                    taskTypes={taskTypes}
-                    taskStatuses={taskStatuses}
-                    onAddType={handleAddCustomType}
-                    onAddStatus={handleAddCustomStatus}
-                    dynamicAssignees={dynamicAssignees}
-                    align="left"
+                    <TaskFilterPanel
+                      isOpen={isBacklogBoardFilterOpen}
+                      onClose={() => setIsBacklogBoardFilterOpen(false)}
+                      filters={backlogBoardFilters}
+                      onChange={setBacklogBoardFilters}
+                      buttonRef={backlogBoardFilterBtnRef}
+                      taskTypes={taskTypes}
+                      taskStatuses={taskStatuses}
+                      onAddType={handleAddCustomType}
+                      onAddStatus={handleAddCustomStatus}
+                      dynamicAssignees={dynamicAssignees}
+                      align="left"
+                    />
+                  </div>
+                  <TaskGroupButton
+                    value={backlogBoardGroupBy}
+                    onChange={setBacklogBoardGroupBy}
+                    fields={BOARD_GROUP_FIELDS}
+                    align="right"
                   />
                 </div>
               </div>
 
-              {/* Backlog Columns Container */}
-              <div className="flex gap-4 overflow-x-auto pb-4 opacity-80 hover:opacity-100 transition-opacity">
-                {boardColumns.map(column => {
-                  // CRITICAL: Prefix ID to prevent drag-and-drop collision
-                  const dropId = `backlog-${column.toLowerCase().replace(' ', '')}`;
-                  const columnTasks = filteredBoardBacklogTasks.filter(task => task.status === column);
-
-                  return (
-                    <div 
-                      key={dropId} 
-                      id={dropId}
-                      onDragOver={handleDragOver} 
-                      onDrop={(e) => handleDrop(e, dropId, column)}
-                      className="flex-shrink-0 w-80 bg-slate-50 dark:bg-slate-800/40 rounded-xl p-3 flex flex-col gap-3 border border-slate-200/60 dark:border-slate-700/30"
-                    >
-                      <div className="flex items-center gap-2">
-                        <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">{column}</h3>
-                        <span className="bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400 text-xs px-2 py-0.5 rounded-full">
-                          {columnTasks.length}
-                        </span>
-                      </div>
-                      
-                      {columnTasks.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center text-center p-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
-                          <div className="w-10 h-10 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-3">
-                            <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"></path></svg>
-                          </div>
-                          <p className="text-sm font-semibold mb-1 text-slate-700 dark:text-slate-200">No work items</p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">Create a work item to get started. Work will appear here.</p>
-                        </div>
-                      ) : (
-                        columnTasks.map(task => (
-                          <div 
-                            key={task.id} 
-                            draggable 
-                            onDragStart={(e) => handleDragStart(e, task.id, dropId)}
-                            className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
+              {/* Backlog Columns / Swimlanes Container */}
+              {(() => {
+                const renderPMBacklogBoardCard = (task, sourceDroppableId) => (
+                  <div 
+                    key={task.id} 
+                    draggable 
+                    onDragStart={(e) => handleDragStart(e, task.id, sourceDroppableId)}
+                    className={`relative p-3 rounded-lg shadow-sm border transition-colors ${getPrioritySurfaceClasses(task.priority, task.dueDate || task.due_date, task.status, 'card')} ${editingTaskId === task.id ? 'editing-active' : ''}`}
+                  >
+                    {/* Three-dots Action Menu */}
+                    <div className="absolute top-2 right-2 action-menu-container z-20">
+                      <button
+                        onClick={(e) => handleToggleActionMenu(e, task.id)}
+                        className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700/50 rounded transition-colors"
+                      >
+                        <MoreHorizontal size={16} />
+                      </button>
+                      {activeDropdownId === task.id && (
+                        <div className="absolute right-0 mt-1 w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md shadow-xl z-50 overflow-hidden text-left">
+                          <button
+                            onClick={(e) => handleOpenBoardEditModal(e, task)}
+                            className="w-full px-4 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
                           >
-                            {/* Three-dots Action Menu */}
-                            <div className="absolute top-2 right-2 action-menu-container z-20">
-                              <button
-                                onClick={(e) => handleToggleActionMenu(e, task.id)}
-                                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700/50 rounded transition-colors"
-                              >
-                                <MoreHorizontal size={16} />
-                              </button>
-                              {activeDropdownId === task.id && (
-                                <div className="absolute right-0 mt-1 w-32 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md shadow-xl z-50 overflow-hidden text-left">
-                                  <button
-                                    onClick={(e) => handleOpenBoardEditModal(e, task)}
-                                    className="w-full px-4 py-2 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
-                                  >
-                                    <Edit2 size={14} /> Edit
-                                  </button>
-                                  <button
-                                    onClick={(e) => handleDeleteTask(e, task.id)}
-                                    className="w-full px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
-                                  >
-                                    <Trash2 size={14} /> Delete
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                            <div className="text-sm font-medium text-slate-900 dark:text-white mb-2 pr-6" onClick={() => setSelectedTaskModal(task)} style={{cursor:'pointer'}}>{task.taskName || task.description || task.title}</div>
-                            <div className="flex items-center justify-between text-xs text-slate-500">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span>{task.key || task.id}</span>
-                                {task.syncStatus === 'failed' && (
-                                  <span 
-                                    onClick={(e) => handleRetryTaskSync(e, task)}
-                                    title="Not saved to database — click to retry" 
-                                    className="inline-flex items-center text-amber-500 hover:text-amber-600 dark:text-amber-400 cursor-pointer shrink-0"
-                                  >
-                                    <AlertTriangle size={12} />
-                                  </span>
-                                )}
-                              </span>
-                              {task.assignee && task.assignee !== 'Unassigned' && (
-                                <span className="text-[11px] text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">{task.assignee}</span>
-                              )}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                      {/* Inside the Kanban Column Mapping, at the bottom of the task list */}
-                      {draftTask.columnId === column && draftTask.boardType === 'backlog' ? (
-                        <div className="bg-white dark:bg-slate-800 border-2 border-blue-500 rounded-lg p-3 mt-2 shadow-lg">
-                          <textarea 
-                            autoFocus
-                            placeholder="What needs to be done?"
-                            className="w-full bg-transparent text-sm text-slate-900 dark:text-white resize-none outline-none mb-3"
-                            rows={2}
-                            value={draftTask.title}
-                            onChange={(e) => setDraftTask({...draftTask, title: e.target.value})}
-                            onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), handleSaveDraftTask())}
-                          />
-                          <div className="flex items-center justify-between">
-                            <div className="flex items-center gap-2">
-                              {/* Due Date Picker (Like Screenshot 1) */}
-                              <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.dueDate || "Set due date"}>
-                                <Calendar size={14} className={draftTask.dueDate ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
-                                <input 
-                                  type="date" 
-                                  value={draftTask.dueDate}
-                                  className="absolute inset-0 opacity-0 cursor-pointer"
-                                  onChange={(e) => setDraftTask({...draftTask, dueDate: e.target.value})}
-                                />
-                              </div>
-                              {/* Assignee Picker (Like Screenshot 2) */}
-                              <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.assignee || "Assign member"}>
-                                <User size={14} className={draftTask.assignee !== 'Unassigned' ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
-                                <select 
-                                  value={draftTask.assignee}
-                                  className="absolute inset-0 opacity-0 cursor-pointer w-full"
-                                  onChange={(e) => setDraftTask({...draftTask, assignee: e.target.value})}
-                                >
-                                  <option value="Unassigned" className="bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-300">Unassigned</option>
-                                  {dynamicAssignees && dynamicAssignees.filter(a => a !== 'Unassigned').map((assigneeName, index) => (
-                                    <option key={index} value={assigneeName} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">{assigneeName}</option>
-                                  ))}
-                                </select>
-                              </div>
-                            </div>
-                            <button onClick={handleSaveDraftTask} className="p-1.5 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors">
-                              <CornerDownLeft size={14} />
-                            </button>
-                          </div>
+                            <Edit2 size={14} /> Edit
+                          </button>
+                          <button
+                            onClick={(e) => handleDeleteTask(e, task.id)}
+                            className="w-full px-4 py-2 text-sm text-red-600 dark:text-red-400 hover:bg-slate-50 dark:hover:bg-slate-700 flex items-center gap-2"
+                          >
+                            <Trash2 size={14} /> Delete
+                          </button>
                         </div>
-                      ) : (
-                        <button 
-                          onClick={() => setDraftTask({ columnId: column, boardType: 'backlog', title: '', assignee: 'Unassigned', dueDate: '' })}
-                          className="flex items-center gap-2 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/50 hover:text-slate-800 dark:hover:text-slate-200 p-2 rounded-md w-full mt-2 transition-colors text-sm font-medium"
-                        >
-                          <span>+</span> Create
-                        </button>
                       )}
                     </div>
-                  );
-                })}
-              </div>
+                    <div className="text-sm font-medium text-slate-900 dark:text-white mb-2 pr-6" onClick={() => setSelectedTaskModal(task)} style={{cursor:'pointer'}}>{getSprintTaskTitle(task) || 'Untitled Task'}</div>
+                    <div className="flex items-center justify-between text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1.5">
+                        <span>{task.key || task.id}</span>
+                        {task.syncStatus === 'failed' && (
+                          <span 
+                            onClick={(e) => handleRetryTaskSync(e, task)}
+                            title="Not saved to database — click to retry" 
+                            className="inline-flex items-center text-amber-500 hover:text-amber-600 dark:text-amber-400 cursor-pointer shrink-0"
+                          >
+                            <AlertTriangle size={12} />
+                          </span>
+                        )}
+                      </span>
+                      {task.assignee && task.assignee !== 'Unassigned' && (
+                        <span className="text-[11px] text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">{task.assignee}</span>
+                      )}
+                    </div>
+                  </div>
+                );
+
+                return backlogBoardGroupBy ? (
+                  <TaskBoardSwimlanes
+                    isBacklog
+                    groups={groupedBacklogBoard}
+                    boardColumns={boardColumns}
+                    collapsedMap={collapsedGroups}
+                    onToggleGroup={toggleGroupCollapse}
+                    onDragOver={handleDragOver}
+                    onDropInGroup={(e, dropId, col, group) => handleDrop(e, dropId, col, group)}
+                    renderTaskCard={renderPMBacklogBoardCard}
+                  />
+                ) : (
+                  <div className="flex gap-4 overflow-x-auto pb-4 opacity-80 hover:opacity-100 transition-opacity">
+                    {boardColumns.map(column => {
+                      const dropId = `backlog-${column.toLowerCase().replace(' ', '')}`;
+                      const columnTasks = filteredBoardBacklogTasks.filter(task => task.status === column);
+
+                      return (
+                        <div 
+                          key={dropId} 
+                          id={dropId}
+                          onDragOver={handleDragOver} 
+                          onDrop={(e) => handleDrop(e, dropId, column)}
+                          className="flex-shrink-0 w-80 bg-slate-50 dark:bg-slate-800/40 rounded-xl p-3 flex flex-col gap-3 border border-slate-200/60 dark:border-slate-700/30"
+                        >
+                          <div className="flex items-center gap-2">
+                            <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300">{column}</h3>
+                            <span className="bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-400 text-xs px-2 py-0.5 rounded-full">
+                              {columnTasks.length}
+                            </span>
+                          </div>
+                          
+                          {columnTasks.length === 0 ? (
+                            <div className="flex flex-col items-center justify-center text-center p-6 border-2 border-dashed border-slate-200 dark:border-slate-700 rounded-lg">
+                              <div className="w-10 h-10 bg-slate-100 dark:bg-slate-800 rounded-full flex items-center justify-center mb-3">
+                                <svg className="w-5 h-5 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01"></path></svg>
+                              </div>
+                              <p className="text-sm font-semibold mb-1 text-slate-700 dark:text-slate-200">No work items</p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">Create a work item to get started. Work will appear here.</p>
+                            </div>
+                          ) : (
+                            columnTasks.map(task => renderPMBacklogBoardCard(task, dropId))
+                          )}
+                          {/* Inside the Kanban Column Mapping, at the bottom of the task list */}
+                          {draftTask.columnId === column && draftTask.boardType === 'backlog' ? (
+                            <div className="bg-white dark:bg-slate-800 border-2 border-blue-500 rounded-lg p-3 mt-2 shadow-lg">
+                              <textarea 
+                                autoFocus
+                                placeholder="What needs to be done?"
+                                className="w-full bg-transparent text-sm text-slate-900 dark:text-white resize-none outline-none mb-3"
+                                rows={2}
+                                value={draftTask.title}
+                                onChange={(e) => setDraftTask({...draftTask, title: e.target.value})}
+                                onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), handleSaveDraftTask())}
+                              />
+                              <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-2">
+                                  <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.dueDate || "Set due date"}>
+                                    <Calendar size={14} className={draftTask.dueDate ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
+                                    <input 
+                                      type="date" 
+                                      value={draftTask.dueDate}
+                                      className="absolute inset-0 opacity-0 cursor-pointer"
+                                      onChange={(e) => setDraftTask({...draftTask, dueDate: e.target.value})}
+                                    />
+                                  </div>
+                                  <div className="relative group flex items-center justify-center p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded cursor-pointer" title={draftTask.assignee || "Assign member"}>
+                                    <User size={14} className={draftTask.assignee !== 'Unassigned' ? "text-blue-500 dark:text-blue-400" : "text-slate-400"} />
+                                    <select 
+                                      value={draftTask.assignee}
+                                      className="absolute inset-0 opacity-0 cursor-pointer w-full"
+                                      onChange={(e) => setDraftTask({...draftTask, assignee: e.target.value})}
+                                    >
+                                      <option value="Unassigned" className="bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-300">Unassigned</option>
+                                      {dynamicAssignees && dynamicAssignees.filter(a => a !== 'Unassigned').map((assigneeName, index) => (
+                                        <option key={index} value={assigneeName} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">{assigneeName}</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                </div>
+                                <button onClick={handleSaveDraftTask} className="p-1.5 bg-blue-600 hover:bg-blue-700 rounded text-white transition-colors">
+                                  <CornerDownLeft size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button 
+                              onClick={() => setDraftTask({ columnId: column, boardType: 'backlog', title: '', assignee: 'Unassigned', dueDate: '' })}
+                              className="flex items-center gap-2 text-slate-500 hover:bg-slate-200/70 dark:hover:bg-slate-800/50 hover:text-slate-800 dark:hover:text-slate-200 p-2 rounded-md w-full mt-2 transition-colors text-sm font-medium"
+                            >
+                              <span>+</span> Create
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
             {/* --- END BACKLOG BOARD UI --- */}
             </>
@@ -4380,7 +4763,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                         )}
                       </div>
                       <p className="text-sm font-medium text-slate-800 dark:text-slate-200 truncate">
-                        {task.description || task.task || task.taskName || task.title || 'Untitled Task'}
+                        {getSprintTaskTitle(task) || 'Untitled Task'}
                       </p>
                       <div className="text-xs text-slate-400 mt-0.5">
                         Assignee: {task.assignee || 'Unassigned'}

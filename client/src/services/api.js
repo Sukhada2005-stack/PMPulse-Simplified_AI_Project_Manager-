@@ -2,6 +2,15 @@ import { getAuthToken, clearAuthToken } from '../utils/tabSession';
 
 const API_BASE = '/api';
 
+const PUBLIC_AUTH_ENDPOINTS = new Set([
+  '/auth/login',
+  '/auth/check-role',
+  '/auth/set-permanent-password',
+  '/auth/users',
+]);
+
+let hasDispatchedSessionExpired = false;
+
 function getHeaders() {
   const token = getAuthToken();
   const headers = {
@@ -29,6 +38,17 @@ async function parseResponseBody(res) {
 }
 
 async function request(endpoint, options = {}) {
+  const cleanEndpoint = String(endpoint || '').split('?')[0];
+  const isPublicAuth = PUBLIC_AUTH_ENDPOINTS.has(cleanEndpoint);
+  const currentToken = getAuthToken();
+
+  if (currentToken) {
+    hasDispatchedSessionExpired = false;
+  } else if (!isPublicAuth && !options.skipSessionExpired) {
+    // Avoid firing background 401 polls repeatedly while awaiting re-authentication
+    throw new Error('session_expired');
+  }
+
   const url = `${API_BASE}${endpoint}`;
   const config = {
     ...options,
@@ -44,8 +64,11 @@ async function request(endpoint, options = {}) {
 
     if (res.status === 401) {
       clearAuthToken();
-      if (!options.skipSessionExpired && endpoint !== '/auth/me' && endpoint !== '/auth/login' && endpoint !== '/auth/set-permanent-password') {
-        window.dispatchEvent(new CustomEvent('session_expired'));
+      if (!options.skipSessionExpired && !isPublicAuth && cleanEndpoint !== '/auth/me') {
+        if (!hasDispatchedSessionExpired) {
+          hasDispatchedSessionExpired = true;
+          window.dispatchEvent(new CustomEvent('session_expired'));
+        }
       }
       throw new Error(data?.error || 'session_expired');
     }
@@ -211,6 +234,10 @@ export const api = {
     syncWorkspaceTasks: (projectId, tasks) => request(`/workspaces/${projectId}/tasks/sync`, {
       method: 'POST',
       body: JSON.stringify({ tasks })
+    }),
+    updateSprint: (projectId, payload) => request(`/projects/${projectId}/sprint`, {
+      method: 'PUT',
+      body: JSON.stringify(payload || {})
     }),
     getExecutiveReport: (projectId, payload) => request(`/projects/${projectId}/executive-sprint-report`, {
       method: 'POST',

@@ -1,6 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ShieldCheck } from 'lucide-react';
-import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { getStoredUser, clearAuthToken } from '../utils/tabSession';
 
@@ -10,16 +9,9 @@ export default function SessionReauthModal() {
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
   const [authenticating, setAuthenticating] = useState(false);
+  const wasOpenRef = useRef(false);
   
   const { user, completeLogin, sessionExpired, logout } = useAuth();
-
-  const populateEmail = () => {
-    const storedUser = getStoredUser();
-    const finalEmail = user?.email || storedUser?.email || '';
-    if (finalEmail) {
-      setEmail(finalEmail);
-    }
-  };
 
   useEffect(() => {
     const handleSessionExpired = () => {
@@ -27,9 +19,6 @@ export default function SessionReauthModal() {
       if (!user) return;
       clearAuthToken();
       setIsOpen(true);
-      setAuthError('');
-      setPassword('');
-      populateEmail();
     };
 
     window.addEventListener('session_expired', handleSessionExpired);
@@ -39,15 +28,32 @@ export default function SessionReauthModal() {
   }, [user]);
 
   useEffect(() => {
-    if (sessionExpired && user) {
-      setIsOpen(true);
-      setAuthError('');
-      setPassword('');
-      populateEmail();
-    } else if (!sessionExpired) {
+    if (!sessionExpired) {
       setIsOpen(false);
+    } else if (user) {
+      setIsOpen(true);
     }
   }, [sessionExpired, user]);
+
+  const isModalOpen = (isOpen || sessionExpired) && !!user;
+
+  // Initialize email and clear stale password/errors only once when transitioning closed -> open
+  useEffect(() => {
+    if (isModalOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setAuthError('');
+      setPassword('');
+      const storedUser = getStoredUser();
+      const finalEmail = user?.email || storedUser?.email || '';
+      if (finalEmail) {
+        setEmail(finalEmail);
+      }
+    } else if (!isModalOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      setAuthError('');
+      setPassword('');
+    }
+  }, [isModalOpen, user?.email]);
 
   const handlePasswordSubmit = async (e) => {
     e.preventDefault();
@@ -89,7 +95,6 @@ export default function SessionReauthModal() {
     }
   };
 
-  const isModalOpen = (isOpen || sessionExpired) && !!user;
   if (!isModalOpen) return null;
 
   return (

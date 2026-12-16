@@ -714,7 +714,12 @@ function MainApp() {
                 {activeTab === 'employee_overview' && (
                   <OtherWorkspaces onNavigateTab={handleNavigateTab} />
                 )}
-                {activeTab === 'employee_dash' && <EmployeeDashboard selectedWorkspace={selectedWorkspace} />}
+                {activeTab === 'employee_dash' && (
+                  <EmployeeDashboard
+                    selectedWorkspace={selectedWorkspace}
+                    onNavigateTab={handleNavigateTab}
+                  />
+                )}
                 {activeTab === 'employee_daily_logs' && <EmployeeDailyLogs selectedWorkspace={selectedWorkspace} />}
                 {activeTab === 'audit_log' && <AuditLog />}
               </>

@@ -28,18 +28,22 @@ try {
   console.error('Migration notice (projects.priority):', e.message);
 }
 
-// Migration: Ensure projects table has category column
+// Migration: Ensure projects table has category and sprint_config columns
 try {
   const pragma = db.pragma('table_info(projects)');
   const hasCategory = pragma.some(col => col.name === 'category');
   if (!hasCategory) {
     db.exec("ALTER TABLE projects ADD COLUMN category TEXT DEFAULT 'General'");
   }
+  const hasSprintConfig = pragma.some(col => col.name === 'sprint_config');
+  if (!hasSprintConfig) {
+    db.exec("ALTER TABLE projects ADD COLUMN sprint_config TEXT");
+  }
 } catch (e) {
-  console.error('Migration notice (projects.category):', e.message);
+  console.error('Migration notice (projects.category/sprint_config):', e.message);
 }
 
-// Migration: Ensure tasks table has priority, type, due_date, task_key columns
+// Migration: Ensure tasks table has priority, type, due_date, task_key, sprint_scope columns
 try {
   const taskCols = db.pragma('table_info(tasks)').map(col => col.name);
   if (!taskCols.includes('priority')) {
@@ -53,6 +57,9 @@ try {
   }
   if (!taskCols.includes('task_key')) {
     db.exec("ALTER TABLE tasks ADD COLUMN task_key TEXT");
+  }
+  if (!taskCols.includes('sprint_scope')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN sprint_scope TEXT DEFAULT 'overall'");
   }
 } catch (e) {
   console.error('Migration notice (tasks columns):', e.message);

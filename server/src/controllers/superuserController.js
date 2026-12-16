@@ -2,6 +2,7 @@ import bcrypt from 'bcryptjs';
 import db from '../db/database.js';
 import { recordAuditLog, buildAuditEventSummary } from '../utils/auditLogger.js';
 import { sendPMCredentialsEmail } from '../utils/mailer.js';
+import { parseSprintConfig } from './projectController.js';
 
 const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -324,6 +325,7 @@ export const getPMProjects = (req, res) => {
 
         const enrichedProjects = projects.map(p => ({
             ...p,
+            sprintConfig: parseSprintConfig(p.sprint_config),
             tasks: tasksByProject.get(p.id) || []
         }));
 
