@@ -241,18 +241,23 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
     setActiveView('sprint_history');
   }, [user, updateUser, triggerOrgAccessDenied]);
 
+  const userRef = useRef(user);
+  const updateUserRef = useRef(updateUser);
+  userRef.current = user;
+  updateUserRef.current = updateUser;
+
   // Guard persisted sprint_history view if organization was switched to Inactive
   useEffect(() => {
     if (activeView !== 'sprint_history') return;
     let cancelled = false;
-    verifyOrgAnalyticsAccess(user, updateUser).then((allowed) => {
+    verifyOrgAnalyticsAccess(userRef.current, updateUserRef.current).then((allowed) => {
       if (!cancelled && !allowed) {
         setActiveView('list');
         triggerOrgAccessDenied('Sprint History');
       }
     });
     return () => { cancelled = true; };
-  }, [activeView, user, updateUser, triggerOrgAccessDenied]);
+  }, [activeView, user?.id, triggerOrgAccessDenied]);
 
   // Single source of truth for navigation tabs
   const NAVIGATION_TABS = [

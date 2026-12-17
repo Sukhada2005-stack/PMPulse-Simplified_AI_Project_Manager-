@@ -251,17 +251,20 @@ export default function AICopilotPanel({
         type="button"
         onClick={() => setIsOpen(true)}
         style={{ position: 'fixed', bottom: '24px', right: '24px', zIndex: 9990 }}
-        className={`fixed bottom-6 right-6 flex items-center gap-2.5 px-4 py-2.5 rounded-full shadow-xl hover:shadow-2xl transition-all duration-300 font-semibold text-sm select-none cursor-pointer group bg-gradient-to-r from-amber-500 via-amber-600 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-slate-950 border border-amber-300/40 hover:scale-105 active:scale-95 ${
+        className={`fixed bottom-6 right-6 inline-flex items-center gap-0 hover:gap-2.5 focus-visible:gap-2.5 px-2 py-2 hover:px-4 focus-visible:px-4 rounded-full shadow-xl hover:shadow-2xl transition-all duration-300 ease-out font-semibold text-sm select-none cursor-pointer group bg-gradient-to-r from-amber-500 via-amber-600 to-amber-500 hover:from-amber-400 hover:to-amber-500 text-slate-950 border border-amber-300/40 hover:scale-105 active:scale-95 ${
           isOpen ? 'opacity-0 pointer-events-none' : 'opacity-100'
         }`}
         title="Open PulsePM AI Copilot"
+        aria-label={`Ask AI Copilot (${role})`}
       >
-        <div className="p-1 rounded-full bg-slate-950/15 group-hover:rotate-12 transition-transform duration-300">
+        <span className="inline-flex items-center justify-center p-1.5 rounded-full bg-slate-950/15 group-hover:rotate-12 transition-transform duration-300 flex-shrink-0">
           <Sparkles className="w-4 h-4 text-slate-950" />
-        </div>
-        <span className="tracking-tight font-bold">Ask AI Copilot</span>
-        <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-extrabold uppercase rounded-full bg-slate-950 text-amber-400 tracking-wider">
-          {role}
+        </span>
+        <span className="inline-flex items-center gap-2 overflow-hidden whitespace-nowrap max-w-0 opacity-0 group-hover:max-w-[260px] group-hover:opacity-100 group-focus-visible:max-w-[260px] group-focus-visible:opacity-100 transition-all duration-300 ease-out">
+          <span className="tracking-tight font-bold">Ask AI Copilot</span>
+          <span className="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-extrabold uppercase rounded-full bg-slate-950 text-amber-400 tracking-wider">
+            {role}
+          </span>
         </span>
       </button>
 

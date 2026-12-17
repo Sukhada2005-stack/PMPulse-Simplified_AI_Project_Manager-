@@ -7,6 +7,7 @@ import { generateSummary } from '../controllers/aiController.js';
 import { getProjectMessages, getProjectUnreadCount, sendProjectMessage, markProjectMessagesSeen } from '../controllers/chatController.js';
 import { createPM, getPMs, deletePM, updatePM, getPMProjects, getPMWorkforce, getOrganizationWorkforce, createOrganizationEmployee, updateOrganizationEmployee, deleteOrganizationEmployee } from '../controllers/superuserController.js';
 import { getOrganizations, getOrganizationDetails, createOrganizationWorkspace, updateOrganization } from '../controllers/adminController.js';
+import { getUtilityTracker } from '../controllers/utilityController.js';
 import { getAuditLogs } from '../controllers/auditLogController.js';
 import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '../controllers/copilotController.js';
 import { generateExecutiveReport } from '../controllers/reportController.js';
@@ -51,6 +52,7 @@ router.get('/admin/organizations/:id', authenticateToken, requireAdmin, getOrgan
 router.post('/admin/organizations', authenticateToken, requireAdmin, createOrganizationWorkspace);
 router.put('/admin/organizations/:id', authenticateToken, requireAdmin, updateOrganization);
 router.patch('/admin/organizations/:id', authenticateToken, requireAdmin, updateOrganization);
+router.get('/utility-tracker', authenticateToken, requireAdmin, getUtilityTracker);
 
 // --- Superuser Operations ---
 router.post('/pms', authenticateToken, requireSuperuser, createPM);

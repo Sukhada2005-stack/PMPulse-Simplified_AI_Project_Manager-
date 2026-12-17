@@ -8,19 +8,21 @@ import { api } from '../services/api';
  * (Sprint History / Executive Deck) so Admin status toggles take effect immediately.
  */
 export async function verifyOrgAnalyticsAccess(user, updateUser) {
+  const currentStatus = String(user?.organization_status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active';
   try {
     const res = await api.auth.getMe();
     const freshUser = res?.user;
     if (freshUser) {
-      if (typeof updateUser === 'function') {
-        updateUser({ organization_status: freshUser.organization_status || 'active' });
+      const nextStatus = String(freshUser.organization_status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active';
+      if (typeof updateUser === 'function' && nextStatus !== currentStatus) {
+        updateUser({ organization_status: nextStatus });
       }
-      return String(freshUser.organization_status || 'active').toLowerCase() !== 'inactive';
+      return nextStatus !== 'inactive';
     }
   } catch {
     // Fall back gracefully to current session user organization_status on transient failure
   }
-  return String(user?.organization_status || 'active').toLowerCase() !== 'inactive';
+  return currentStatus !== 'inactive';
 }
 
 /**

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import { useAuth } from '../context/AuthContext';
@@ -181,6 +181,10 @@ export default function AuditLog() {
   const { user, updateUser } = useAuth();
   const isSuperuser = user?.user_type === 'superuser';
   const isPM = user?.user_type === 'pm';
+  const userRef = useRef(user);
+  const updateUserRef = useRef(updateUser);
+  userRef.current = user;
+  updateUserRef.current = updateUser;
   const [isSuperuserAuditBlocked, setIsSuperuserAuditBlocked] = useState(
     () => isSuperuser && String(user?.organization_status || 'active').toLowerCase() === 'inactive'
   );
@@ -228,7 +232,7 @@ export default function AuditLog() {
     try {
       setLoading(true);
       if (isSuperuser) {
-        const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+        const allowed = await verifyOrgAnalyticsAccess(userRef.current, updateUserRef.current);
         if (!allowed) {
           setIsSuperuserAuditBlocked(true);
           setLogs([]);
@@ -257,7 +261,7 @@ export default function AuditLog() {
     } finally {
       setLoading(false);
     }
-  }, [buildQueryParams, isSuperuser, user, updateUser]);
+  }, [buildQueryParams, isSuperuser, user?.id]);
 
   useEffect(() => {
     fetchInitialLogs();

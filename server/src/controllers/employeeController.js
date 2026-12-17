@@ -408,7 +408,8 @@ ${JSON.stringify(dataPayload, null, 2)}`;
         maxOutputTokens: 1800,
         responseMimeType: 'application/json',
         timeoutMs: 20000,
-        temperature: 0.3
+        temperature: 0.3,
+        tracking: options.tracking,
     };
 
     try {
@@ -853,7 +854,13 @@ export const getEmployeeAnalytics = async (req, res) => {
             includeObservations,
             logFilter,
             scopeLabel,
-            timeframeLabel
+            timeframeLabel,
+            tracking: {
+                organizationId: req.user?.organization_id ?? null,
+                userId: req.user?.id ?? null,
+                userType: req.user?.user_type || 'pm',
+                feature: 'employee_360',
+            }
         });
 
         const executiveAssessment = (typeof aiResult?.executive_assessment === 'string' && aiResult.executive_assessment.trim().length > 30)

@@ -11,6 +11,7 @@ import {
   Zap,
   FolderKanban,
   ScrollText,
+  Activity,
 } from 'lucide-react';
 
 export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onExpandChange }) {
@@ -22,6 +23,7 @@ export default function Sidebar({ activeTab, onSelectTab, activeAiDimension, onE
 
   const adminNavItems = [
     { id: 'admin_hub', label: 'Organizations Hub', icon: Building2, highlight: true },
+    { id: 'utility_tracker', label: 'Utility Tracker', icon: Activity },
   ];
 
   const superuserNavItems = [

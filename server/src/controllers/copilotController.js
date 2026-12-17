@@ -1,8 +1,70 @@
+import crypto from 'crypto';
 import db from '../db/database.js';
+
+function getApiKeyIdentity(rawKey) {
+    const trimmed = String(rawKey || '').trim();
+    if (!trimmed) return { fingerprint: 'unconfigured', masked: 'Not Set' };
+    const fingerprint = crypto.createHash('sha256').update(trimmed).digest('hex').slice(0, 12);
+    const tail = trimmed.length >= 4 ? trimmed.slice(-4) : trimmed;
+    return { fingerprint, masked: `GEMINI_...${tail}` };
+}
+
+function recordAIUsage({ tracking, modelName, apiKey, usageMetadata, latencyMs, status }) {
+    try {
+        const meta = tracking && typeof tracking === 'object' ? tracking : {};
+        let resolvedOrgId = meta.organizationId ?? null;
+        const resolvedUserId = meta.userId != null ? Number(meta.userId) : null;
+        let resolvedUserType = meta.userType ? String(meta.userType).trim().toLowerCase() : null;
+
+        if ((resolvedOrgId == null || !resolvedUserType) && resolvedUserId != null) {
+            const uRow = db.prepare('SELECT organization_id, user_type FROM users WHERE id = ?').get(resolvedUserId);
+            if (uRow) {
+                if (resolvedOrgId == null) resolvedOrgId = uRow.organization_id ?? null;
+                if (!resolvedUserType) resolvedUserType = uRow.user_type ?? 'unknown';
+            }
+        }
+        if (resolvedOrgId == null && resolvedUserId != null) {
+            const suRow = db.prepare('SELECT organization_id FROM superusers WHERE user_id = ? LIMIT 1').get(resolvedUserId);
+            if (suRow?.organization_id != null) {
+                resolvedOrgId = suRow.organization_id;
+                if (!resolvedUserType) resolvedUserType = 'superuser';
+            }
+        }
+
+        const { fingerprint, masked } = getApiKeyIdentity(apiKey);
+        const promptTokens = Number(usageMetadata?.promptTokenCount || 0) || 0;
+        const outputTokens = Number(usageMetadata?.candidatesTokenCount || 0) || 0;
+        const totalTokens = Number(usageMetadata?.totalTokenCount || (promptTokens + outputTokens)) || 0;
+
+        db.prepare(`
+            INSERT INTO ai_usage_logs (
+                organization_id, user_id, user_type, feature, model_name,
+                api_key_fingerprint, api_key_masked, prompt_tokens, output_tokens,
+                total_tokens, latency_ms, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+            resolvedOrgId != null ? Number(resolvedOrgId) : null,
+            resolvedUserId,
+            resolvedUserType || 'unknown',
+            String(meta.feature || 'general_ai'),
+            String(modelName || 'unknown'),
+            fingerprint,
+            masked,
+            promptTokens,
+            outputTokens,
+            totalTokens,
+            Math.max(0, Math.round(Number(latencyMs) || 0)),
+            String(status || 'success')
+        );
+    } catch (logErr) {
+        console.error('[AI Usage Metering Error]:', logErr.message);
+    }
+}
 
 /**
  * Server-side Gemini API Caller
- * Uses process.env.GEMINI_API_KEY with 25s timeout and graceful fallbacks.
+ * Uses process.env.GEMINI_API_KEY with automatic fallback models & transient retry.
  * The API key is NEVER exposed to the client.
  */
 export const callGeminiAPI = async (systemInstruction, contextData, userMessage, history = [], options = {}) => {
@@ -11,7 +73,7 @@ export const callGeminiAPI = async (systemInstruction, contextData, userMessage,
         return "⚠️ Gemini API key is not configured on the server. Please set GEMINI_API_KEY in server/.env.";
     }
 
-    const fullSystemInstruction = `${systemInstruction}\n\n=== VERIFIED GROUNDING DATA CONTEXT (READ-ONLY) ===\n${JSON.stringify(contextData, null, 2)}`;
+    const fullSystemInstruction = `${systemInstruction}\n\n=== VERIFIED GROUNDING DATA CONTEXT (READ-ONLY) ===\n${JSON.stringify(contextData)}`;
 
     // Build multi-turn contents array
     const contents = [];
@@ -45,64 +107,121 @@ export const callGeminiAPI = async (systemInstruction, contextData, userMessage,
         parts: [{ text: String(userMessage || '').trim().slice(0, 2000) }]
     });
 
-    const controller = new AbortController();
+    const primaryModel = String(options.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim();
+    const defaultFallbacks = ['gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash-lite'];
+    const fallbackList = Array.isArray(options.fallbackModels) ? options.fallbackModels : defaultFallbacks;
+    const candidateModels = Array.from(new Set([primaryModel, ...fallbackList].map(m => String(m || '').trim()).filter(Boolean)));
+
     const timeoutMs = Number(options.timeoutMs) || 25000;
-    const timeout = setTimeout(() => controller.abort(), timeoutMs);
-
-    try {
-        const modelName = options.model || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-        const generationConfig = {
-            temperature: options.temperature ?? 0.4,
-            maxOutputTokens: Number(options.maxOutputTokens) || 1200
-        };
-        if (options.responseMimeType) {
-            generationConfig.responseMimeType = options.responseMimeType;
-        }
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
-        const response = await fetch(url, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                system_instruction: {
-                    parts: [{ text: fullSystemInstruction }]
-                },
-                contents,
-                generationConfig
-            }),
-            signal: controller.signal
-        });
-
-        clearTimeout(timeout);
-
-        if (!response.ok) {
-            const errBody = await response.text().catch(() => '');
-            console.error(`[Copilot Gemini API Error] ${response.status}: ${errBody.slice(0, 300)}`);
-            if (response.status === 429) {
-                return "⚠️ The AI service is currently experiencing high demand. Please wait a moment and try again.";
-            }
-            return `⚠️ Unable to generate AI response (Status ${response.status}). Please try again shortly.`;
-        }
-
-        const resData = await response.json();
-        const candidate = resData?.candidates?.[0];
-        const rawText = candidate?.content?.parts?.[0]?.text;
-
-        if (rawText && typeof rawText === 'string') {
-            return rawText.trim();
-        }
-
-        return "I processed your request, but was unable to produce a response from the available data.";
-    } catch (err) {
-        clearTimeout(timeout);
-        if (err.name === 'AbortError') {
-            console.error('[Copilot Gemini API] Request timed out after 25s');
-            return "⚠️ The AI request timed out. Please try asking a more specific question.";
-        }
-        console.error('[Copilot Gemini API] Error:', err.message);
-        return "⚠️ An unexpected network error occurred while communicating with the AI service. Please try again.";
+    const generationConfig = {
+        temperature: options.temperature ?? 0.4,
+        maxOutputTokens: Number(options.maxOutputTokens) || 1200
+    };
+    if (options.responseMimeType) {
+        generationConfig.responseMimeType = options.responseMimeType;
     }
+
+    const requestBody = JSON.stringify({
+        system_instruction: {
+            parts: [{ text: fullSystemInstruction }]
+        },
+        contents,
+        generationConfig
+    });
+
+    const startedAt = Date.now();
+    const RETRYABLE_STATUSES = new Set([404, 429, 500, 502, 503, 504]);
+    let lastStatus = null;
+    let lastOutcome = 'error';
+    let lastModel = primaryModel;
+
+    for (let i = 0; i < candidateModels.length; i++) {
+        const modelName = candidateModels[i];
+        lastModel = modelName;
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+        try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+            const response = await fetch(url, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json'
+                },
+                body: requestBody,
+                signal: controller.signal
+            });
+
+            clearTimeout(timeout);
+
+            if (!response.ok) {
+                lastStatus = response.status;
+                lastOutcome = response.status === 429 ? 'rate_limited' : 'error';
+                const errBody = await response.text().catch(() => '');
+                console.error(`[Copilot Gemini API Error] (${modelName}) ${response.status}: ${errBody.slice(0, 300)}`);
+
+                if (RETRYABLE_STATUSES.has(response.status) && i < candidateModels.length - 1) {
+                    await new Promise((r) => setTimeout(r, 350));
+                    continue;
+                }
+                break;
+            }
+
+            const resData = await response.json();
+            recordAIUsage({
+                tracking: options.tracking,
+                modelName,
+                apiKey,
+                usageMetadata: resData?.usageMetadata,
+                latencyMs: Date.now() - startedAt,
+                status: 'success',
+            });
+            const parts = resData?.candidates?.[0]?.content?.parts;
+            const rawText = Array.isArray(parts)
+                ? (parts.filter(p => p && !p.thought && typeof p.text === 'string').map(p => p.text).join('') || parts[0]?.text)
+                : '';
+
+            if (rawText && typeof rawText === 'string') {
+                return rawText.trim();
+            }
+
+            return "I processed your request, but was unable to produce a response from the available data.";
+        } catch (err) {
+            clearTimeout(timeout);
+            lastStatus = null;
+            if (err.name === 'AbortError') {
+                lastOutcome = 'timeout';
+                console.error(`[Copilot Gemini API] (${modelName}) Request timed out after ${timeoutMs}ms`);
+            } else {
+                lastOutcome = 'error';
+                console.error(`[Copilot Gemini API] (${modelName}) Error:`, err.message);
+            }
+            if (i < candidateModels.length - 1) {
+                await new Promise((r) => setTimeout(r, 350));
+                continue;
+            }
+        }
+    }
+
+    recordAIUsage({
+        tracking: options.tracking,
+        modelName: lastModel,
+        apiKey,
+        usageMetadata: null,
+        latencyMs: Date.now() - startedAt,
+        status: lastOutcome,
+    });
+
+    if (lastOutcome === 'timeout') {
+        return "⚠️ The AI request timed out. Please try asking a more specific question.";
+    }
+    if (lastStatus === 429 || lastStatus === 503) {
+        return "⚠️ The AI service is currently experiencing high demand. Please wait a moment and try again.";
+    }
+    if (lastStatus) {
+        return `⚠️ Unable to generate AI response (Status ${lastStatus}). Please try again shortly.`;
+    }
+    return "⚠️ An unexpected network error occurred while communicating with the AI service. Please try again.";
 };
 
 /**
@@ -190,7 +309,14 @@ CRITICAL DATA BOUNDARY & BEHAVIOR RULES:
 4. Format your responses with clean Markdown (use bullet points, bold key terms, short paragraphs).
 5. If the user asks about deadlines, overdue tasks, or blockers, highlight them clearly with actionable guidance.`;
 
-        const reply = await callGeminiAPI(systemInstruction, contextData, message, history);
+        const reply = await callGeminiAPI(systemInstruction, contextData, message, history, {
+            tracking: {
+                organizationId: req.user?.organization_id ?? null,
+                userId: req.user?.id ?? null,
+                userType: req.user?.user_type || 'employee',
+                feature: 'copilot_employee',
+            }
+        });
 
         res.json({
             success: true,
@@ -291,7 +417,14 @@ CRITICAL DATA BOUNDARY & BEHAVIOR RULES:
 4. Format your responses with clean Markdown (use bullet points, bold headers, concise structured summaries).
 5. When asked about blockers or workload bottlenecks, highlight the affected employee, task, and project clearly.`;
 
-        const reply = await callGeminiAPI(systemInstruction, contextData, message, history);
+        const reply = await callGeminiAPI(systemInstruction, contextData, message, history, {
+            tracking: {
+                organizationId: req.user?.organization_id ?? null,
+                userId: req.user?.id ?? null,
+                userType: req.user?.user_type || 'pm',
+                feature: 'copilot_pm',
+            }
+        });
 
         res.json({
             success: true,
@@ -393,7 +526,14 @@ CRITICAL DATA BOUNDARY & BEHAVIOR RULES:
 3. Answer user inquiries accurately and concisely based strictly on the verified organizational data provided.
 4. Format your responses with clean Markdown (use bullet points, executive tables/lists, concise strategic summaries).`;
 
-        const reply = await callGeminiAPI(systemInstruction, contextData, message, history);
+        const reply = await callGeminiAPI(systemInstruction, contextData, message, history, {
+            tracking: {
+                organizationId: req.user?.organization_id ?? null,
+                userId: req.user?.id ?? null,
+                userType: req.user?.user_type || 'superuser',
+                feature: 'copilot_superuser',
+            }
+        });
 
         res.json({
             success: true,

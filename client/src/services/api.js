@@ -307,6 +307,15 @@ export const api = {
       body: JSON.stringify(payload)
     }),
   },
+  utility: {
+    getTracker: (tzOffsetMinutes = new Date().getTimezoneOffset()) => {
+      const params = new URLSearchParams();
+      if (tzOffsetMinutes !== undefined && tzOffsetMinutes !== null) {
+        params.append('tzOffsetMinutes', String(tzOffsetMinutes));
+      }
+      return request(`/utility-tracker?${params.toString()}`);
+    },
+  },
   profile: {
     getMe: () => request('/profile/me', { cache: 'no-store' }),
     getByUserId: (userId) => request(`/profile/${userId}`, { cache: 'no-store' }),

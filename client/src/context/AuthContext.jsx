@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { api } from '../services/api';
 import {
   getAuthToken,
@@ -217,15 +217,37 @@ export function AuthProvider({ children }) {
     setSessionExpired(false);
   };
 
-  const updateUser = (newData) => {
+  const updateUser = useCallback((newData) => {
+    if (!newData || typeof newData !== 'object') return;
+    let didChange = false;
     setUser(prev => {
       if (!prev) return null;
+      const keys = Object.keys(newData);
+      const hasDiff = keys.some(k => prev[k] !== newData[k]);
+      if (!hasDiff) {
+        return prev;
+      }
+      didChange = true;
       const updated = { ...prev, ...newData };
       setStoredUser(updated);
       return updated;
     });
-    setAllUsers(prev => prev.map(u => (u.id === user?.id || (newData.id && u.id === newData.id)) ? { ...u, ...newData } : u));
-  };
+    setAllUsers(prev => {
+      const targetId = newData.id;
+      let listChanged = false;
+      const next = prev.map(u => {
+        if ((targetId && u.id === targetId) || didChange) {
+          const keys = Object.keys(newData);
+          if (keys.some(k => u[k] !== newData[k])) {
+            listChanged = true;
+            return { ...u, ...newData };
+          }
+        }
+        return u;
+      });
+      return listChanged ? next : prev;
+    });
+  }, []);
 
   return (
     <AuthContext.Provider value={{

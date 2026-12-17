@@ -728,7 +728,14 @@ Respond ONLY with valid, unformatted JSON adhering strictly to:
   "matched_task_id": number or null
 }`;
 
-                const aiResponse = await callGeminiAPI(systemPrompt, { availableTasks }, rawText);
+                const aiResponse = await callGeminiAPI(systemPrompt, { availableTasks }, rawText, [], {
+                    tracking: {
+                        organizationId: req.user?.organization_id ?? null,
+                        userId: req.user?.id ?? null,
+                        userType: req.user?.user_type || 'employee',
+                        feature: 'voice_standup',
+                    }
+                });
 
                 if (aiResponse && typeof aiResponse === 'string' && !aiResponse.startsWith('⚠️')) {
                     let jsonStr = aiResponse.trim();

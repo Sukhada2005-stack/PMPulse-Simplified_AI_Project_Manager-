@@ -232,17 +232,22 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
     setShowExecutiveReportModal(true);
   };
 
+  const userRef = useRef(user);
+  const updateUserRef = useRef(updateUser);
+  userRef.current = user;
+  updateUserRef.current = updateUser;
+
   useEffect(() => {
     if (activeView !== 'sprint_history') return;
     let cancelled = false;
-    verifyOrgAnalyticsAccess(user, updateUser).then((allowed) => {
+    verifyOrgAnalyticsAccess(userRef.current, updateUserRef.current).then((allowed) => {
       if (!cancelled && !allowed) {
         setActiveView('list');
         showOrgRestrictedToast('Sprint History');
       }
     });
     return () => { cancelled = true; };
-  }, [activeView, user, updateUser]);
+  }, [activeView, user?.id]);
   const [workspaceTasks, setWorkspaceTasks] = useState(() => {
     const wsId = selectedWorkspace?.id;
     return wsId ? getSafeStorage(`pmpulse_workspaceTasks_${wsId}`, []) : [];

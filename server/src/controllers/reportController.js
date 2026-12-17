@@ -643,7 +643,13 @@ Output strictly valid JSON (no markdown fences, no conversational preamble) matc
                     model: primaryModel,
                     maxOutputTokens: 2500,
                     responseMimeType: 'application/json',
-                    timeoutMs: 22000
+                    timeoutMs: 22000,
+                    tracking: {
+                        organizationId: req.user?.organization_id ?? project?.organization_id ?? null,
+                        userId: req.user?.id ?? null,
+                        userType: req.user?.user_type || 'pm',
+                        feature: 'executive_deck',
+                    }
                 };
                 let aiRaw = await callGeminiAPI(systemPrompt, groundingData, userPrompt, [], reportOptions);
                 if ((!aiRaw || typeof aiRaw !== 'string' || aiRaw.startsWith('⚠️')) && fallbackModel !== primaryModel) {

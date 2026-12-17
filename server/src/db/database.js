@@ -470,4 +470,32 @@ try {
   console.error('Migration notice (sprint_archives table):', e.message);
 }
 
+// Migration: Ensure ai_usage_logs table exists for organization-wise AI metering
+try {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ai_usage_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      organization_id INTEGER,
+      user_id INTEGER,
+      user_type TEXT,
+      feature TEXT NOT NULL,
+      model_name TEXT,
+      api_key_fingerprint TEXT,
+      api_key_masked TEXT,
+      prompt_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      total_tokens INTEGER NOT NULL DEFAULT 0,
+      latency_ms INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'success',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_org_date ON ai_usage_logs(organization_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_feature ON ai_usage_logs(feature, organization_id);
+  `);
+} catch (e) {
+  console.error('Migration notice (ai_usage_logs table):', e.message);
+}
+
 export default db;

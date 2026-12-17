@@ -20,12 +20,14 @@ const EmployeeDailyLogs = lazy(() => import('./components/EmployeeDailyLogs'));
 const SuperuserDashboard = lazy(() => import('./components/SuperuserDashboard'));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
 const OrganizationWorkforce = lazy(() => import('./components/OrganizationWorkforce'));
+const UtilityTracker = lazy(() => import('./components/UtilityTracker'));
 const AuditLog = lazy(() => import('./components/AuditLog'));
 const OtherWorkspaces = lazy(() => import('./components/OtherWorkspaces'));
 const PersonalProfile = lazy(() => import('./components/PersonalProfile'));
 
 const VALID_ADMIN_TABS = new Set([
   'admin_hub',
+  'utility_tracker',
   'personal_profile',
 ]);
 
@@ -387,11 +389,12 @@ function MainApp() {
     employee_daily_logs: 'Daily Logs',
     personal_profile: 'Personal Profile',
     organization_workforce: 'Organization Workforce',
+    utility_tracker: 'Utility Tracker',
     admin_hub: 'Platform Organizations Hub',
     audit_log: 'Audit Log',
   };
   const pageTitle = user.user_type === 'admin'
-    ? 'Platform Organizations Hub'
+    ? (activeTab === 'utility_tracker' ? 'Utility Tracker' : 'Platform Organizations Hub')
     : user.user_type === 'superuser'
       ? (user.organization_name ? `${user.organization_name} — Superuser Hub` : 'Superuser Hub')
       : (pageTitles[activeTab] || 'PulsePM');
@@ -715,7 +718,7 @@ function MainApp() {
 
             {/* Platform Admin View */}
             {user?.user_type === 'admin' && activeTab !== 'personal_profile' && (
-              <AdminDashboard />
+              activeTab === 'utility_tracker' ? <UtilityTracker /> : <AdminDashboard />
             )}
 
             {/* Superuser View */}

@@ -647,7 +647,14 @@ Return ONLY JSON without markdown backticks.`
                     : `You are PulsePM's Executive PM AI Assistant. Based strictly on the provided real daily logs, project completion metrics, and workforce cross-project engagement data, write a concise, professional, high-level executive summary narrative (1 paragraph, max 4 sentences). Explicitly highlight project completion rates and workforce cross-project allocation balance (identifying if key contributors are balanced across multiple projects or single-project focused). Do NOT invent features or modules not present in the grounding data. Return ONLY the narrative text.`;
 
                 const aiNarrative = await Promise.race([
-                    callGeminiAPI(prompt, aiContext, "Generate executive synthesis narrative"),
+                    callGeminiAPI(prompt, aiContext, "Generate executive synthesis narrative", [], {
+                        tracking: {
+                            organizationId: req.user?.organization_id ?? null,
+                            userId: req.user?.id ?? null,
+                            userType: req.user?.user_type || 'pm',
+                            feature: 'ai_summary_hub',
+                        }
+                    }),
                     new Promise((_, reject) => setTimeout(() => reject(new Error('AI generation timeout')), 12000))
                 ]);
 

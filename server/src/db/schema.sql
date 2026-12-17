@@ -249,3 +249,26 @@ CREATE TABLE IF NOT EXISTS sprint_archives (
 );
 
 CREATE INDEX IF NOT EXISTS idx_sprint_archives_project ON sprint_archives(project_id, sprint_number DESC);
+
+-- AI Usage & Organization Utility Telemetry
+CREATE TABLE IF NOT EXISTS ai_usage_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    organization_id INTEGER,
+    user_id INTEGER,
+    user_type TEXT,
+    feature TEXT NOT NULL,
+    model_name TEXT,
+    api_key_fingerprint TEXT,
+    api_key_masked TEXT,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'success',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (organization_id) REFERENCES organization(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_usage_org_date ON ai_usage_logs(organization_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_usage_feature ON ai_usage_logs(feature, organization_id);
