@@ -19,9 +19,11 @@ import {
 import { useAuth } from '../context/AuthContext';
 import AICopilotPanel from './AICopilotPanel';
 import PMDetailsPage from './PMDetailsPage';
+import AccessDeniedToast, { verifyOrgAnalyticsAccess } from './AccessDeniedToast';
 
 export default function SuperuserDashboard() {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
+  const [accessDeniedToast, setAccessDeniedToast] = useState(null);
   const [pms, setPMs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -243,7 +245,17 @@ export default function SuperuserDashboard() {
             </div>
 
             <button
-              onClick={() => setShowAddModal(true)}
+              onClick={async () => {
+                const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+                if (!allowed) {
+                  setAccessDeniedToast({
+                    title: 'Access Denied by Admin',
+                    message: 'New Project Manager workspaces cannot be created while your organization workspace is Inactive.',
+                  });
+                  return;
+                }
+                setShowAddModal(true);
+              }}
               className="btn-primary py-2 px-4 text-sm w-full sm:w-auto"
             >
               <UserPlus className="w-4 h-4" />
@@ -785,6 +797,12 @@ export default function SuperuserDashboard() {
           "What is the total headcount and project distribution across the organization?",
           "Which PM accounts were recently created and how many teams do they oversee?"
         ]}
+      />
+
+      <AccessDeniedToast
+        toast={accessDeniedToast}
+        onDismiss={() => setAccessDeniedToast(null)}
+        durationMs={5000}
       />
     </>
   );

@@ -9,6 +9,16 @@ import db from '../db/database.js';
  */
 export const getAuditLogs = (req, res) => {
   try {
+    if (
+      req.user?.user_type === 'superuser' &&
+      String(req.user?.organization_status || 'active').toLowerCase() === 'inactive'
+    ) {
+      return res.status(403).json({
+        error: 'Access Denied by Admin',
+        code: 'ORG_INACTIVE',
+      });
+    }
+
     const {
       search = '',
       date = '',

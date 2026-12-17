@@ -120,6 +120,8 @@ export function buildAuditEventSummary({
   switch (actionType) {
     case 'ORGANIZATION_CREATED':
       return `${resolvedActor} created organization workspace "${targetName}".`;
+    case 'ORGANIZATION_UPDATED':
+      return buildFieldChangeSummary(resolvedActor, 'organization', targetName, changes);
     case 'SUPERUSER_CREATED':
       return `${resolvedActor} provisioned Superuser ${pmName} for organization "${resolvedProject}".`;
     case 'PM_CREATED':

@@ -17,7 +17,9 @@ import {
   ArrowRight,
   Clock,
   Target,
+  ShieldAlert,
 } from 'lucide-react';
+import { verifyOrgAnalyticsAccess } from './AccessDeniedToast';
 
 const PAGE_SIZE = 25;
 
@@ -176,9 +178,12 @@ const formatDetailKey = (key) => {
 };
 
 export default function AuditLog() {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
   const isSuperuser = user?.user_type === 'superuser';
   const isPM = user?.user_type === 'pm';
+  const [isSuperuserAuditBlocked, setIsSuperuserAuditBlocked] = useState(
+    () => isSuperuser && String(user?.organization_status || 'active').toLowerCase() === 'inactive'
+  );
   const [logs, setLogs] = useState([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -222,6 +227,18 @@ export default function AuditLog() {
   const fetchInitialLogs = useCallback(async () => {
     try {
       setLoading(true);
+      if (isSuperuser) {
+        const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+        if (!allowed) {
+          setIsSuperuserAuditBlocked(true);
+          setLogs([]);
+          setTotal(0);
+          setHasMore(false);
+          setActors([]);
+          return;
+        }
+        setIsSuperuserAuditBlocked(false);
+      }
       const res = await api.auditLogs.getAll(buildQueryParams(0, false));
       setLogs(res.logs || []);
       setTotal(res.total || 0);
@@ -230,11 +247,17 @@ export default function AuditLog() {
         setActors(res.actors);
       }
     } catch (err) {
-      console.error('Failed to fetch audit logs:', err);
+      if (isSuperuser && String(err?.message || '').toLowerCase().includes('access denied')) {
+        setIsSuperuserAuditBlocked(true);
+        setLogs([]);
+        setTotal(0);
+      } else {
+        console.error('Failed to fetch audit logs:', err);
+      }
     } finally {
       setLoading(false);
     }
-  }, [buildQueryParams]);
+  }, [buildQueryParams, isSuperuser, user, updateUser]);
 
   useEffect(() => {
     fetchInitialLogs();
@@ -321,7 +344,8 @@ export default function AuditLog() {
   }, [selectedLog]);
 
   return (
-    <div className="space-y-6 animate-fade-up">
+    <div className="relative space-y-6 animate-fade-up">
+      <div className={isSuperuserAuditBlocked ? 'space-y-6 blur-md pointer-events-none select-none opacity-60 transition-all' : 'space-y-6'}>
       {/* Header Card matching Organization Workforce aesthetic */}
       <div
         className="jira-card p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -783,6 +807,44 @@ export default function AuditLog() {
               >
                 Close
               </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+      </div>
+
+      {/* Centered Access Denied Modal over Blurred Audit Logs for Superuser when Org is Inactive */}
+      {isSuperuserAuditBlocked && createPortal(
+        <div
+          className="fixed inset-0 z-[9998] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="audit-access-denied-title"
+        >
+          <div
+            className="w-full max-w-md jira-card p-6 border border-red-500/40 shadow-2xl space-y-4 text-center animate-fade-up"
+            style={{ background: 'var(--color-surface-solid)' }}
+          >
+            <div className="mx-auto w-12 h-12 rounded-xl bg-red-500/15 border border-red-500/30 text-red-500 flex items-center justify-center">
+              <ShieldAlert className="w-6 h-6" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-red-500/15 text-red-500 border border-red-500/30">
+                <Lock className="w-3 h-3" />
+                Access Denied by Admin
+              </span>
+              <h2
+                id="audit-access-denied-title"
+                className="text-lg font-extrabold tracking-tight"
+                style={{ color: 'var(--color-text-1)' }}
+              >
+                Audit Log Tracking Disabled
+              </h2>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-2)' }}>
+                Due to access denial by the Platform Admin, your organization workspace is currently set to <strong>Inactive</strong>. The Superuser cannot view or track Audit Logs until the workspace is re-activated.
+              </p>
             </div>
           </div>
         </div>,

@@ -35,6 +35,7 @@ export const getOrganizations = (req, res) => {
 
     const summary = {
       total_organizations: organizations.length,
+      active_organizations: organizations.filter(o => String(o.status || 'active').toLowerCase() === 'active').length,
       total_superusers: organizations.reduce((acc, o) => acc + Number(o.superuser_count || 0), 0),
       total_pms: organizations.reduce((acc, o) => acc + Number(o.pm_count || 0), 0),
       total_contributors: organizations.reduce((acc, o) => acc + Number(o.contributor_count || 0), 0),
@@ -380,6 +381,158 @@ export const createOrganizationWorkspace = async (req, res) => {
     });
   } catch (err) {
     console.error('Create organization workspace error:', err);
+    res.status(500).json({ error: err.message });
+  }
+};
+
+/**
+ * Update an organization workspace's profile details and active/inactive status.
+ */
+export const updateOrganization = (req, res) => {
+  try {
+    const orgId = parseInt(req.params.id, 10);
+    if (!Number.isInteger(orgId) || orgId <= 0) {
+      return res.status(400).json({ error: 'Invalid organization ID' });
+    }
+
+    const existing = db.prepare('SELECT * FROM organization WHERE id = ?').get(orgId);
+    if (!existing) {
+      return res.status(404).json({ error: 'Organization not found' });
+    }
+
+    const { name, primary_domains, data_residency, company_size, status } = req.body;
+    const updates = [];
+    const params = [];
+
+    if (name !== undefined) {
+      const cleanName = String(name || '').trim();
+      if (!cleanName) {
+        return res.status(400).json({ error: 'Name of the Organization cannot be empty' });
+      }
+      const duplicate = db
+        .prepare('SELECT id FROM organization WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?')
+        .get(cleanName, orgId);
+      if (duplicate) {
+        return res.status(409).json({ error: `An organization named "${cleanName}" already exists` });
+      }
+      updates.push('name = ?');
+      params.push(cleanName);
+    }
+
+    if (primary_domains !== undefined) {
+      const cleanDomains = String(primary_domains || '').trim();
+      if (!cleanDomains) {
+        return res.status(400).json({ error: 'Primary Domain(s) cannot be empty' });
+      }
+      updates.push('primary_domains = ?');
+      params.push(cleanDomains);
+    }
+
+    if (data_residency !== undefined) {
+      const cleanResidency = String(data_residency || '').trim();
+      if (!cleanResidency) {
+        return res.status(400).json({ error: 'Data Residency / Region Preference cannot be empty' });
+      }
+      updates.push('data_residency = ?');
+      params.push(cleanResidency);
+    }
+
+    if (company_size !== undefined) {
+      const cleanSize = String(company_size || '').trim();
+      if (!cleanSize) {
+        return res.status(400).json({ error: 'Company Size cannot be empty' });
+      }
+      updates.push('company_size = ?');
+      params.push(cleanSize);
+    }
+
+    if (status !== undefined) {
+      const normalizedStatus = String(status).trim().toLowerCase() === 'inactive' ? 'inactive' : 'active';
+      updates.push('status = ?');
+      params.push(normalizedStatus);
+    }
+
+    if (updates.length > 0) {
+      params.push(orgId);
+      db.prepare(`UPDATE organization SET ${updates.join(', ')} WHERE id = ?`).run(...params);
+    }
+
+    const updatedOrg = db.prepare(`
+      SELECT
+        o.*,
+        (SELECT COUNT(*) FROM superusers s WHERE s.organization_id = o.id) AS superuser_count,
+        (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND u.user_type = 'pm') AS pm_count,
+        (SELECT COUNT(*) FROM users u WHERE u.organization_id = o.id AND u.user_type = 'employee') AS contributor_count,
+        (SELECT COUNT(*) FROM projects p WHERE p.organization_id = o.id) AS project_count
+      FROM organization o
+      WHERE o.id = ?
+    `).get(orgId);
+
+    const superusers = db.prepare(`
+      SELECT
+        s.id,
+        s.organization_id,
+        s.user_id,
+        s.full_name,
+        s.gmail_id,
+        s.contact,
+        s.designation,
+        s.workspace_email,
+        s.created_at,
+        COALESCE(u.status, 'active') AS status,
+        COALESCE(u.is_first_login, 0) AS is_first_login,
+        u.avatar_url
+      FROM superusers s
+      LEFT JOIN users u ON s.user_id = u.id
+      WHERE s.organization_id = ?
+      ORDER BY s.created_at ASC, s.id ASC
+    `).all(orgId);
+
+    const changes = [];
+    if (updatedOrg.name !== existing.name) {
+      changes.push({ field: 'Name', oldValue: existing.name, newValue: updatedOrg.name });
+    }
+    if (updatedOrg.primary_domains !== existing.primary_domains) {
+      changes.push({ field: 'Primary Domain(s)', oldValue: existing.primary_domains, newValue: updatedOrg.primary_domains });
+    }
+    if (updatedOrg.data_residency !== existing.data_residency) {
+      changes.push({ field: 'Data Residency', oldValue: existing.data_residency, newValue: updatedOrg.data_residency });
+    }
+    if (updatedOrg.company_size !== existing.company_size) {
+      changes.push({ field: 'Company Size', oldValue: existing.company_size, newValue: updatedOrg.company_size });
+    }
+    if (updatedOrg.status !== existing.status) {
+      changes.push({ field: 'Status', oldValue: existing.status, newValue: updatedOrg.status });
+    }
+
+    if (changes.length > 0) {
+      recordAuditLog({
+        actor: req.user,
+        actionType: 'ORGANIZATION_UPDATED',
+        actionLabel: 'Updated',
+        actionCategory: 'updated',
+        targetType: 'Organization',
+        targetId: updatedOrg.id,
+        targetName: updatedOrg.name,
+        summary: buildAuditEventSummary({
+          actionType: 'ORGANIZATION_UPDATED',
+          actor: req.user,
+          fallbackActorName: 'Admin',
+          targetName: updatedOrg.name,
+          changes,
+        }),
+        details: { organization_id: updatedOrg.id, changes },
+        organizationId: updatedOrg.id,
+      });
+    }
+
+    res.json({
+      message: `Organization workspace "${updatedOrg.name}" updated successfully.`,
+      organization: updatedOrg,
+      superusers,
+    });
+  } catch (err) {
+    console.error('Update organization error:', err);
     res.status(500).json({ error: err.message });
   }
 };

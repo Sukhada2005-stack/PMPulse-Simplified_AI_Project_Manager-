@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from '../services/api';
+import { useAuth } from '../context/AuthContext';
 import PersonalProfile from './PersonalProfile';
+import AccessDeniedToast, { verifyOrgAnalyticsAccess } from './AccessDeniedToast';
 import {
   Users,
   UserPlus,
@@ -236,6 +238,8 @@ const EditContributorModal = ({ data, onClose, onSaved }) => {
 };
 
 export default function WorkforceDirectory({ onSelectEmployee360, persistedState, onPersistState }) {
+  const { user, updateUser } = useAuth();
+  const [accessDeniedToast, setAccessDeniedToast] = useState(null);
   const [employees, setEmployees] = useState([]);
   const [pmProjectIds, setPmProjectIds] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -1606,7 +1610,15 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
+                      const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+                      if (!allowed) {
+                        setAccessDeniedToast({
+                          title: 'Access Denied by Admin',
+                          message: 'New contributors from outside the organization workspace cannot be created while your organization is Inactive.',
+                        });
+                        return;
+                      }
                       setShowOrgPoolModal(false);
                       setShowAddModal(true);
                     }}
@@ -1854,6 +1866,12 @@ export default function WorkforceDirectory({ onSelectEmployee360, persistedState
         </div>,
         document.body
       )}
+
+      <AccessDeniedToast
+        toast={accessDeniedToast}
+        onDismiss={() => setAccessDeniedToast(null)}
+        durationMs={5000}
+      />
     </div>
   );
 }

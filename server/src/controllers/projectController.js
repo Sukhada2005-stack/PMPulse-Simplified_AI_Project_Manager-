@@ -1553,6 +1553,13 @@ const dedupeArchiveSnapshotTasks = (rawTasks = []) => {
 // Retrieve immutable sprint history & velocity archive for a project
 export const getProjectSprintArchives = (req, res) => {
     try {
+        if (String(req.user?.organization_status || 'active').toLowerCase() === 'inactive') {
+            return res.status(403).json({
+                error: 'Access Denied by Admin',
+                code: 'ORG_INACTIVE',
+            });
+        }
+
         const projectId = parseInt(req.params.id, 10);
         const project = db.prepare('SELECT id, title, manager_id FROM projects WHERE id = ?').get(projectId);
         if (!project) {

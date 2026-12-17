@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { api } from '../services/api';
 import {
   Building2,
@@ -19,8 +20,9 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertCircle,
-  ArrowRight,
   Lock,
+  Edit2,
+  Save,
 } from 'lucide-react';
 
 const RESIDENCY_OPTIONS = [
@@ -85,9 +87,19 @@ export default function AdminDashboard() {
   const [formError, setFormError] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // Organization Details Modal State
+  // Organization Details & Edit Modal State
   const [selectedOrgDetails, setSelectedOrgDetails] = useState(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
+  const [isEditingOrg, setIsEditingOrg] = useState(false);
+  const [editOrgForm, setEditOrgForm] = useState({
+    name: '',
+    primary_domains: '',
+    data_residency: RESIDENCY_OPTIONS[0],
+    company_size: COMPANY_SIZE_OPTIONS[2],
+    status: 'active',
+  });
+  const [editOrgError, setEditOrgError] = useState('');
+  const [savingOrgEdit, setSavingOrgEdit] = useState(false);
 
   const loadOrganizations = useCallback(async () => {
     setLoading(true);
@@ -169,6 +181,8 @@ export default function AdminDashboard() {
 
   const handleOpenOrgDetails = async (orgId) => {
     setLoadingDetails(true);
+    setIsEditingOrg(false);
+    setEditOrgError('');
     setSelectedOrgDetails({ loading: true });
     try {
       const data = await api.admin.getOrganizationDetails(orgId);
@@ -182,6 +196,61 @@ export default function AdminDashboard() {
       setErrorBanner(err.message || 'Failed to load organization details');
     } finally {
       setLoadingDetails(false);
+    }
+  };
+
+  const handleCloseOrgModal = () => {
+    if (savingOrgEdit) return;
+    setIsEditingOrg(false);
+    setEditOrgError('');
+    setSelectedOrgDetails(null);
+  };
+
+  const handleStartEditOrg = () => {
+    const org = selectedOrgDetails?.organization;
+    if (!org) return;
+    setEditOrgForm({
+      name: org.name || '',
+      primary_domains: org.primary_domains || '',
+      data_residency: org.data_residency || RESIDENCY_OPTIONS[0],
+      company_size: org.company_size || COMPANY_SIZE_OPTIONS[2],
+      status: String(org.status || 'active').toLowerCase() === 'inactive' ? 'inactive' : 'active',
+    });
+    setEditOrgError('');
+    setIsEditingOrg(true);
+  };
+
+  const handleSaveOrgEdit = async (e) => {
+    e.preventDefault();
+    const orgId = selectedOrgDetails?.organization?.id;
+    if (!orgId) return;
+
+    setEditOrgError('');
+    setSavingOrgEdit(true);
+    try {
+      const payload = {
+        name: editOrgForm.name.trim(),
+        primary_domains: editOrgForm.primary_domains.trim(),
+        data_residency: editOrgForm.data_residency,
+        company_size: editOrgForm.company_size,
+        status: editOrgForm.status === 'inactive' ? 'inactive' : 'active',
+      };
+      const res = await api.admin.updateOrganization(orgId, payload);
+      setSelectedOrgDetails((prev) => ({
+        loading: false,
+        organization: res.organization,
+        superusers: res.superusers || prev?.superusers || [],
+      }));
+      setIsEditingOrg(false);
+      setStatusBanner({
+        message: res.message || `Organization "${res.organization?.name}" updated.`,
+        mailResults: [],
+      });
+      await loadOrganizations();
+    } catch (err) {
+      setEditOrgError(err.message || 'Failed to update organization details');
+    } finally {
+      setSavingOrgEdit(false);
     }
   };
 
@@ -301,7 +370,9 @@ export default function AdminDashboard() {
             <p className="text-[11px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
               Active Organizations
             </p>
-            <p className="text-2xl font-black mt-1 text-[var(--accent-gold)]">{summary.total_organizations}</p>
+            <p className="text-2xl font-black mt-1 text-[var(--accent-gold)]">
+              {summary.active_organizations ?? summary.total_organizations}
+            </p>
           </div>
           <div className="p-2.5 rounded-lg bg-[rgba(238,178,13,0.12)] text-[var(--accent-gold)]">
             <Building2 className="w-5 h-5" />
@@ -396,11 +467,12 @@ export default function AdminDashboard() {
                   <th className="px-4 py-3">Superusers</th>
                   <th className="px-4 py-3">Tenant Metrics</th>
                   <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Inspect</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-700/50">
-                {filteredOrgs.map((org) => (
+                {filteredOrgs.map((org) => {
+                  const isInactive = String(org.status || 'active').toLowerCase() === 'inactive';
+                  return (
                   <tr
                     key={org.id}
                     onClick={() => handleOpenOrgDetails(org.id)}
@@ -409,9 +481,6 @@ export default function AdminDashboard() {
                     <td className="px-4 py-3.5">
                       <div className="font-bold text-sm group-hover:text-[var(--accent-gold)] transition-colors" style={{ color: 'var(--color-text-1)' }}>
                         {org.name}
-                      </div>
-                      <div className="text-[11px] mt-0.5 truncate max-w-[220px]" style={{ color: 'var(--color-text-3)' }}>
-                        {org.superuser_names || 'No linked superusers'}
                       </div>
                     </td>
                     <td className="px-4 py-3.5 font-mono text-xs text-[var(--accent-gold)] font-semibold">
@@ -438,30 +507,33 @@ export default function AdminDashboard() {
                       <span className="font-semibold">{org.project_count}</span> Projects
                     </td>
                     <td className="px-4 py-3.5">
-                      <span className="lozenge lozenge-success capitalize">{org.status || 'active'}</span>
-                    </td>
-                    <td className="px-4 py-3.5 text-right">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-gray-400 group-hover:text-[var(--accent-gold)] transition-colors">
-                        <span>Details</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
+                      <span
+                        className={`lozenge capitalize ${
+                          isInactive
+                            ? 'bg-slate-200 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600'
+                            : 'lozenge-success'
+                        }`}
+                      >
+                        {isInactive ? 'Inactive' : 'Active'}
                       </span>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
-      {/* ── MODAL 1: Create Organization Workspace ───────────────────────────── */}
-      {showAddModal && (
+      {/* ── MODAL 1: Create Organization Workspace (Portal guarantees true viewport center) ── */}
+      {showAddModal && createPortal(
         <div
-          className="fixed inset-0 w-screen h-screen z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto"
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
           onClick={(e) => e.target === e.currentTarget && !submitting && setShowAddModal(false)}
         >
           <div
-            className="w-full max-w-3xl jira-card p-6 border shadow-2xl space-y-5 animate-fade-up my-auto max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto jira-card p-6 border shadow-2xl space-y-5 animate-fade-up"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             {/* Modal Header */}
@@ -757,17 +829,18 @@ export default function AdminDashboard() {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* ── MODAL 2: Organization Details Inspection ─────────────────────────── */}
-      {selectedOrgDetails && (
+      {/* ── MODAL 2: Tenant Organization Details & Edit Modal (Portal centers inside visible viewport) ── */}
+      {selectedOrgDetails && createPortal(
         <div
-          className="fixed inset-0 w-screen h-screen z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-y-auto"
-          onClick={(e) => e.target === e.currentTarget && setSelectedOrgDetails(null)}
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          onClick={(e) => e.target === e.currentTarget && handleCloseOrgModal()}
         >
           <div
-            className="w-full max-w-3xl jira-card p-6 border shadow-2xl space-y-5 animate-fade-up my-auto max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-3xl max-h-[90vh] overflow-y-auto jira-card p-6 border shadow-2xl space-y-5 animate-fade-up"
             style={{ background: 'var(--color-surface-solid)' }}
           >
             {selectedOrgDetails.loading || loadingDetails ? (
@@ -779,19 +852,25 @@ export default function AdminDashboard() {
               </div>
             ) : (
               <>
-                <div className="flex items-start justify-between pb-3 border-b border-slate-200 dark:border-slate-700/60">
+                <div className="flex items-start justify-between pb-3 border-b border-slate-200 dark:border-slate-700/60 gap-3">
                   <div className="flex items-center gap-3">
                     <div className="p-2 rounded-lg bg-[var(--accent-gold)] text-[#1a1814]">
                       <Building2 className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-bold text-base" style={{ color: 'var(--color-text-1)' }}>
                           {selectedOrgDetails.organization?.name}
                         </h3>
-                        <span className="lozenge lozenge-success capitalize">
-                          {selectedOrgDetails.organization?.status || 'active'}
-                        </span>
+                        {String(selectedOrgDetails.organization?.status || 'active').toLowerCase() === 'inactive' ? (
+                          <span className="lozenge bg-slate-200 text-slate-700 border border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-600 capitalize">
+                            Inactive
+                          </span>
+                        ) : (
+                          <span className="lozenge lozenge-success capitalize">
+                            Active
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs mt-0.5" style={{ color: 'var(--color-text-3)' }}>
                         Tenant Workspace ID #{selectedOrgDetails.organization?.id} · Created{' '}
@@ -801,151 +880,317 @@ export default function AdminDashboard() {
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedOrgDetails(null)}
-                    className="text-gray-400 hover:text-gray-600 p-1 rounded cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* Organization Specifications */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
-                      Primary Domain(s)
-                    </div>
-                    <div className="font-mono font-bold text-[var(--accent-gold)] mt-1">
-                      {selectedOrgDetails.organization?.primary_domains}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
-                      Data Residency / Region
-                    </div>
-                    <div className="font-semibold mt-1" style={{ color: 'var(--color-text-1)' }}>
-                      {selectedOrgDetails.organization?.data_residency}
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
-                      Company Size
-                    </div>
-                    <div className="font-semibold mt-1" style={{ color: 'var(--color-text-1)' }}>
-                      {selectedOrgDetails.organization?.company_size}
-                    </div>
+                  <div className="flex items-center gap-2">
+                    {!isEditingOrg && (
+                      <button
+                        type="button"
+                        onClick={handleStartEditOrg}
+                        className="btn-secondary py-1.5 px-3 text-xs font-semibold flex items-center gap-1.5 hover:border-[var(--accent-gold)] hover:text-[var(--accent-gold)] transition-all cursor-pointer"
+                        title="Edit Organization Details"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Live Tenant Telemetry */}
-                <div className="grid grid-cols-4 gap-3 text-center text-xs">
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-lg font-black text-[var(--accent-gold)]">
-                      {selectedOrgDetails.organization?.superuser_count ?? 0}
-                    </div>
-                    <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
-                      Superusers
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-lg font-black" style={{ color: 'var(--color-text-1)' }}>
-                      {selectedOrgDetails.organization?.pm_count ?? 0}
-                    </div>
-                    <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
-                      PMs
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-lg font-black" style={{ color: 'var(--color-text-1)' }}>
-                      {selectedOrgDetails.organization?.contributor_count ?? 0}
-                    </div>
-                    <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
-                      Contributors
-                    </div>
-                  </div>
-                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
-                    <div className="text-lg font-black" style={{ color: 'var(--color-text-1)' }}>
-                      {selectedOrgDetails.organization?.project_count ?? 0}
-                    </div>
-                    <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
-                      Projects
-                    </div>
-                  </div>
-                </div>
+                {isEditingOrg ? (
+                  <form onSubmit={handleSaveOrgEdit} className="space-y-4 text-xs">
+                    {editOrgError && (
+                      <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                        <span>{editOrgError}</span>
+                      </div>
+                    )}
 
-                {/* Linked Superusers Directory */}
-                <div className="space-y-2">
-                  <h4 className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--color-text-2)' }}>
-                    <Users className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
-                    Connected Organization Superusers ({selectedOrgDetails.superusers?.length || 0})
-                  </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>
+                          Name of the Organization *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={editOrgForm.name}
+                          onChange={(e) => setEditOrgForm((prev) => ({ ...prev, name: e.target.value }))}
+                          className="jira-input"
+                        />
+                      </div>
 
-                  {selectedOrgDetails.superusers?.length === 0 ? (
-                    <div className="p-4 text-center text-xs rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ color: 'var(--color-text-3)' }}>
-                      No superusers linked yet.
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {selectedOrgDetails.superusers.map((su) => (
-                        <div
-                          key={su.id}
-                          className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs"
-                          style={{ background: 'var(--table-th-bg)' }}
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-bold text-sm" style={{ color: 'var(--color-text-1)' }}>
-                                {su.full_name}
-                              </span>
-                              <span className="text-[11px] font-semibold text-[var(--accent-gold)]">
-                                · {su.designation}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]" style={{ color: 'var(--color-text-2)' }}>
-                              <span className="inline-flex items-center gap-1 font-mono">
-                                <Key className="w-3 h-3 text-[var(--accent-gold)]" />
-                                Login: {su.workspace_email}
-                              </span>
-                              <span className="inline-flex items-center gap-1">
-                                <Mail className="w-3 h-3 text-gray-400" />
-                                Personal: {su.gmail_id}
-                              </span>
-                              <span className="inline-flex items-center gap-1">
-                                <Phone className="w-3 h-3 text-gray-400" />
-                                {su.contact}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            {su.is_first_login === 1 ? (
-                              <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
-                                Password Reset Pending
-                              </span>
-                            ) : (
-                              <span className="lozenge lozenge-success">Verified Active</span>
-                            )}
-                          </div>
+                      <div>
+                        <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>
+                          Primary Domain(s) *
+                        </label>
+                        <div className="relative">
+                          <Globe className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            required
+                            value={editOrgForm.primary_domains}
+                            onChange={(e) => setEditOrgForm((prev) => ({ ...prev, primary_domains: e.target.value }))}
+                            className="jira-input"
+                            style={{ paddingLeft: '2.25rem' }}
+                          />
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                      </div>
 
-                <div className="pt-2 flex justify-end border-t border-slate-200 dark:border-slate-700/60">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedOrgDetails(null)}
-                    className="btn-secondary cursor-pointer"
-                  >
-                    Close
-                  </button>
-                </div>
+                      <div>
+                        <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>
+                          Data Residency / Region Preference *
+                        </label>
+                        <select
+                          value={editOrgForm.data_residency}
+                          onChange={(e) => setEditOrgForm((prev) => ({ ...prev, data_residency: e.target.value }))}
+                          className="jira-input"
+                          required
+                        >
+                          {!RESIDENCY_OPTIONS.includes(editOrgForm.data_residency) && editOrgForm.data_residency && (
+                            <option value={editOrgForm.data_residency}>{editOrgForm.data_residency}</option>
+                          )}
+                          {RESIDENCY_OPTIONS.map((region) => (
+                            <option key={region} value={region}>
+                              {region}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block font-bold mb-1 uppercase tracking-wider text-[11px]" style={{ color: 'var(--color-text-2)' }}>
+                          Company Size *
+                        </label>
+                        <select
+                          value={editOrgForm.company_size}
+                          onChange={(e) => setEditOrgForm((prev) => ({ ...prev, company_size: e.target.value }))}
+                          className="jira-input"
+                          required
+                        >
+                          {!COMPANY_SIZE_OPTIONS.includes(editOrgForm.company_size) && editOrgForm.company_size && (
+                            <option value={editOrgForm.company_size}>{editOrgForm.company_size}</option>
+                          )}
+                          {COMPANY_SIZE_OPTIONS.map((size) => (
+                            <option key={size} value={size}>
+                              {size}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {/* Organization Active / Inactive Toggle Switch */}
+                    <div
+                      className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/70 flex items-center justify-between gap-4"
+                      style={{ background: 'var(--table-th-bg)' }}
+                    >
+                      <div>
+                        <div className="font-bold text-xs uppercase tracking-wider" style={{ color: 'var(--color-text-1)' }}>
+                          Organization Status
+                        </div>
+                        <p className="text-[11px] mt-0.5" style={{ color: 'var(--color-text-3)' }}>
+                          Inactive restricts Sprint History &amp; Executive Deck analytics while keeping Active Sprints operational
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-3 flex-shrink-0">
+                        <span
+                          className={`text-xs font-bold uppercase tracking-wider ${
+                            editOrgForm.status === 'active'
+                              ? 'text-emerald-500'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {editOrgForm.status === 'active' ? 'Active' : 'Inactive'}
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={editOrgForm.status === 'active'}
+                          aria-label="Toggle organization active status"
+                          onClick={() =>
+                            setEditOrgForm((prev) => ({
+                              ...prev,
+                              status: prev.status === 'active' ? 'inactive' : 'active',
+                            }))
+                          }
+                          className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200 cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--accent-gold)] focus:ring-offset-1 ${
+                            editOrgForm.status === 'active'
+                              ? 'bg-emerald-500'
+                              : 'bg-slate-400 dark:bg-slate-600'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                              editOrgForm.status === 'active' ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 flex justify-end gap-2.5 border-t border-slate-200 dark:border-slate-700/60">
+                      <button
+                        type="button"
+                        disabled={savingOrgEdit}
+                        onClick={() => {
+                          setIsEditingOrg(false);
+                          setEditOrgError('');
+                        }}
+                        className="btn-secondary cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingOrgEdit}
+                        className="btn-primary cursor-pointer"
+                      >
+                        {savingOrgEdit ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                        <span>Save Changes</span>
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    {/* Organization Specifications */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
+                          Primary Domain(s)
+                        </div>
+                        <div className="font-mono font-bold text-[var(--accent-gold)] mt-1">
+                          {selectedOrgDetails.organization?.primary_domains}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
+                          Data Residency / Region
+                        </div>
+                        <div className="font-semibold mt-1" style={{ color: 'var(--color-text-1)' }}>
+                          {selectedOrgDetails.organization?.data_residency}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-[10px] font-bold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
+                          Company Size
+                        </div>
+                        <div className="font-semibold mt-1" style={{ color: 'var(--color-text-1)' }}>
+                          {selectedOrgDetails.organization?.company_size}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live Tenant Telemetry */}
+                    <div className="grid grid-cols-4 gap-3 text-center text-xs">
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-lg font-black text-[var(--accent-gold)]">
+                          {selectedOrgDetails.organization?.superuser_count ?? 0}
+                        </div>
+                        <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
+                          Superusers
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-lg font-black" style={{ color: 'var(--color-text-1)' }}>
+                          {selectedOrgDetails.organization?.pm_count ?? 0}
+                        </div>
+                        <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
+                          PMs
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-lg font-black" style={{ color: 'var(--color-text-1)' }}>
+                          {selectedOrgDetails.organization?.contributor_count ?? 0}
+                        </div>
+                        <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
+                          Contributors
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ background: 'var(--table-th-bg)' }}>
+                        <div className="text-lg font-black" style={{ color: 'var(--color-text-1)' }}>
+                          {selectedOrgDetails.organization?.project_count ?? 0}
+                        </div>
+                        <div className="text-[10px] uppercase font-bold" style={{ color: 'var(--color-text-3)' }}>
+                          Projects
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Linked Superusers Directory (Displayed strictly inside the Tenant Modal) */}
+                    <div className="space-y-2">
+                      <h4 className="text-xs font-bold uppercase tracking-wider flex items-center gap-1.5" style={{ color: 'var(--color-text-2)' }}>
+                        <Users className="w-3.5 h-3.5 text-[var(--accent-gold)]" />
+                        Connected Organization Superusers ({selectedOrgDetails.superusers?.length || 0})
+                      </h4>
+
+                      {selectedOrgDetails.superusers?.length === 0 ? (
+                        <div className="p-4 text-center text-xs rounded-lg border border-slate-200 dark:border-slate-700/60" style={{ color: 'var(--color-text-3)' }}>
+                          No superusers linked yet.
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {selectedOrgDetails.superusers.map((su) => (
+                            <div
+                              key={su.id}
+                              className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs"
+                              style={{ background: 'var(--table-th-bg)' }}
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-center gap-2">
+                                  <span className="font-bold text-sm" style={{ color: 'var(--color-text-1)' }}>
+                                    {su.full_name}
+                                  </span>
+                                  <span className="text-[11px] font-semibold text-[var(--accent-gold)]">
+                                    · {su.designation}
+                                  </span>
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]" style={{ color: 'var(--color-text-2)' }}>
+                                  <span className="inline-flex items-center gap-1 font-mono">
+                                    <Key className="w-3 h-3 text-[var(--accent-gold)]" />
+                                    Login: {su.workspace_email}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Mail className="w-3 h-3 text-gray-400" />
+                                    Personal: {su.gmail_id}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1">
+                                    <Phone className="w-3 h-3 text-gray-400" />
+                                    {su.contact}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2">
+                                {su.is_first_login === 1 ? (
+                                  <span className="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                                    Password Reset Pending
+                                  </span>
+                                ) : (
+                                  <span className="lozenge lozenge-success">Verified Active</span>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-2 flex justify-end border-t border-slate-200 dark:border-slate-700/60">
+                      <button
+                        type="button"
+                        onClick={handleCloseOrgModal}
+                        className="btn-secondary cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                  </>
+                )}
               </>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

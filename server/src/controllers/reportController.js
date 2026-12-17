@@ -82,6 +82,13 @@ function getDatesInRange(startDate, endDate) {
  */
 export const generateExecutiveReport = async (req, res) => {
     try {
+        if (String(req.user?.organization_status || 'active').toLowerCase() === 'inactive') {
+            return res.status(403).json({
+                error: 'Access Denied by Admin',
+                code: 'ORG_INACTIVE',
+            });
+        }
+
         const { id: rawProjectId } = req.params;
         const {
             project_id: bodyProjectId,

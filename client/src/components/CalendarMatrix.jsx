@@ -24,11 +24,13 @@ import LogDetailModal from './LogDetailModal';
 import TaskDetailModal from './TaskDetailModal';
 import ProjectChatModal from './ProjectChatModal';
 import ExecutiveSprintReportModal from './ExecutiveSprintReportModal';
+import AccessDeniedToast, { verifyOrgAnalyticsAccess } from './AccessDeniedToast';
 import { useAuth } from '../context/AuthContext';
 
 /* ── Main CalendarMatrix Component ──────────────────────────────────── */
 export default function CalendarMatrix({ selectedProjectId, onSelectProject, onNavigateTab, onOpenAISummary }) {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
+  const [accessDeniedToast, setAccessDeniedToast] = useState(null);
   const [projects, setProjects] = useState([]);
   const [currentProjectId, setCurrentProjectId] = useState(selectedProjectId || 'fleet');
   const [matrixData, setMatrixData] = useState(null);
@@ -473,7 +475,17 @@ export default function CalendarMatrix({ selectedProjectId, onSelectProject, onN
 
               {/* One-Click Executive Sprint Report (Generate Executive Deck) */}
               <button
-                onClick={() => setShowExecutiveReportModal(true)}
+                onClick={async () => {
+                  const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+                  if (!allowed) {
+                    setAccessDeniedToast({
+                      title: 'Access Denied by Admin',
+                      message: 'Executive Deck generation is disabled while your organization workspace is Inactive.',
+                    });
+                    return;
+                  }
+                  setShowExecutiveReportModal(true);
+                }}
                 className="flex items-center gap-2 bg-gradient-to-r from-yellow-500/10 to-amber-500/15 hover:from-yellow-500/20 hover:to-amber-500/25 dark:from-yellow-500/15 dark:to-amber-500/20 text-yellow-700 dark:text-yellow-400 border border-yellow-500/40 dark:border-yellow-500/50 px-3 py-1.5 rounded-md text-sm font-bold transition-all shadow-sm hover:shadow"
                 title="Generate Boardroom-Ready One-Click Executive Sprint Report (PDF / Slide Deck)"
               >
@@ -1008,6 +1020,11 @@ export default function CalendarMatrix({ selectedProjectId, onSelectProject, onN
           </div>
         </div>
       )}
+      <AccessDeniedToast
+        toast={accessDeniedToast}
+        onDismiss={() => setAccessDeniedToast(null)}
+        durationMs={5000}
+      />
     </div>
   );
 }

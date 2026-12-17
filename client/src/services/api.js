@@ -302,6 +302,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
+    updateOrganization: (orgId, payload) => request(`/admin/organizations/${orgId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
   },
   profile: {
     getMe: () => request('/profile/me', { cache: 'no-store' }),

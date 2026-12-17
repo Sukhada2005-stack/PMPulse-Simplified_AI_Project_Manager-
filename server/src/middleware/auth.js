@@ -23,7 +23,8 @@ export function authenticateToken(req, res, next) {
                    o.name as organization_name,
                    o.primary_domains as organization_domains,
                    o.data_residency as organization_residency,
-                   o.company_size as organization_size
+                   o.company_size as organization_size,
+                   COALESCE(o.status, 'active') as organization_status
             FROM users u
             LEFT JOIN organization o ON u.organization_id = o.id
             WHERE u.id = ?

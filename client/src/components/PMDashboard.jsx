@@ -14,6 +14,7 @@ import ExecutiveSprintReportModal from './ExecutiveSprintReportModal';
 import ActiveSprintBanner from './ActiveSprintBanner';
 import TodaysPriorityStrip from './TodaysPriorityStrip';
 import SprintHistoryArchive from './SprintHistoryArchive';
+import AccessDeniedToast, { verifyOrgAnalyticsAccess } from './AccessDeniedToast';
 import { dedupeActiveSprintTasks, filterAndPinSprintFocusTasks, getSprintTaskUrgency, getSprintTaskTitle } from '../utils/sprintMetrics';
 import { getPrioritySurfaceClasses } from '../utils/taskPriorityHighlight';
 const getSafeStorage = (key, fallback) => {
@@ -89,7 +90,8 @@ const isSprintExpired = (config) => {
 };
 
 export default function PMDashboard({ onNavigateTab, onSelectEmployee360, selectedWorkspace, initialSidebarView }) {
-  const { user, allUsers } = useAuth();
+  const { user, allUsers, updateUser } = useAuth();
+  const [accessDeniedToast, setAccessDeniedToast] = useState(null);
   const [currentUser, setCurrentUser] = useState(() => {
     try {
       // Parse the stored user object from login
@@ -204,6 +206,43 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
       setTabItem('pmpulse_active_subview', activeView);
     }
   }, [activeView]);
+
+  const showOrgRestrictedToast = (featureLabel) => {
+    setAccessDeniedToast({
+      title: 'Access Denied by Admin',
+      message: `${featureLabel} is disabled while your organization workspace is Inactive.`,
+    });
+  };
+
+  const handleOpenSprintHistory = async () => {
+    const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+    if (!allowed) {
+      showOrgRestrictedToast('Sprint History');
+      return;
+    }
+    setActiveView('sprint_history');
+  };
+
+  const handleOpenExecutiveDeck = async () => {
+    const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+    if (!allowed) {
+      showOrgRestrictedToast('Executive Deck');
+      return;
+    }
+    setShowExecutiveReportModal(true);
+  };
+
+  useEffect(() => {
+    if (activeView !== 'sprint_history') return;
+    let cancelled = false;
+    verifyOrgAnalyticsAccess(user, updateUser).then((allowed) => {
+      if (!cancelled && !allowed) {
+        setActiveView('list');
+        showOrgRestrictedToast('Sprint History');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [activeView, user, updateUser]);
   const [workspaceTasks, setWorkspaceTasks] = useState(() => {
     const wsId = selectedWorkspace?.id;
     return wsId ? getSafeStorage(`pmpulse_workspaceTasks_${wsId}`, []) : [];
@@ -2959,7 +2998,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                             <ArrowRight size={14} className="text-slate-400" />
                           </button>
                           <button
-                            onClick={() => setShowExecutiveReportModal(true)}
+                            onClick={handleOpenExecutiveDeck}
                             className="flex items-center gap-2 bg-gradient-to-r from-yellow-500/10 to-amber-500/15 hover:from-yellow-500/20 hover:to-amber-500/25 dark:from-yellow-500/15 dark:to-amber-500/20 text-yellow-700 dark:text-yellow-400 px-3 py-1.5 rounded-md text-sm font-bold transition-all border border-yellow-500/40 dark:border-yellow-500/50 shadow-sm hover:shadow shrink-0"
                             title="Generate Boardroom-Ready One-Click Executive Sprint Report (PDF / Slide Deck)"
                           >
@@ -3015,7 +3054,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
               Docs
             </button>
             <button
-              onClick={() => setActiveView('sprint_history')}
+              onClick={handleOpenSprintHistory}
               className={`pb-3 text-sm font-medium transition-colors border-b-2 ${
                 activeView === 'sprint_history'
                   ? 'border-yellow-500 text-yellow-600 dark:text-yellow-500'
@@ -3039,7 +3078,7 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
                   ? () => onNavigateTab('pm_daily_logs', selectedWorkspace.id)
                   : undefined
               }
-              onOpenSprintHistory={() => setActiveView('sprint_history')}
+              onOpenSprintHistory={handleOpenSprintHistory}
               onCompleteSprint={handleCompleteActiveSprint}
               onConfigureSprint={() => setIsSprintSetupOpen(true)}
               canManageSprint
@@ -4336,7 +4375,8 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           )}
 
           {/* Sprint History & Velocity Archive View */}
-          {activeView === 'sprint_history' && (
+          {activeView === 'sprint_history' &&
+            String(user?.organization_status || 'active').toLowerCase() !== 'inactive' && (
             <SprintHistoryArchive
               selectedWorkspace={selectedWorkspace}
               onBackToSprint={() => setActiveView('list')}
@@ -5215,6 +5255,12 @@ export default function PMDashboard({ onNavigateTab, onSelectEmployee360, select
           "Which team members have the heaviest active workload right now?",
           "Give me a status summary of all active sprints in my projects."
         ]}
+      />
+
+      <AccessDeniedToast
+        toast={accessDeniedToast}
+        onDismiss={() => setAccessDeniedToast(null)}
+        durationMs={5000}
       />
     </div>
   );

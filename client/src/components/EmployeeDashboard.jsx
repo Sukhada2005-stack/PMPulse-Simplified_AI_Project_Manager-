@@ -46,6 +46,7 @@ import AICopilotPanel from './AICopilotPanel';
 import ActiveSprintBanner from './ActiveSprintBanner';
 import TodaysPriorityStrip from './TodaysPriorityStrip';
 import SprintHistoryArchive from './SprintHistoryArchive';
+import AccessDeniedToast, { verifyOrgAnalyticsAccess } from './AccessDeniedToast';
 import { dedupeActiveSprintTasks, filterAndPinSprintFocusTasks, getSprintTaskUrgency, getSprintTaskTitle } from '../utils/sprintMetrics';
 import TaskFilterPanel from './TaskFilterPanel';
 import TaskGroupButton from './TaskGroupButton';
@@ -91,7 +92,8 @@ const isSprintExpired = (config) => {
 };
 
 export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, onNavigateTab }) {
-  const { user } = useAuth();
+  const { user, updateUser } = useAuth();
+  const [accessDeniedToast, setAccessDeniedToast] = useState(null);
   const [tasks, setTasks] = useState([]);
   const selectedWorkspace = propWorkspace || (tasks[0]?.project_id ? { id: tasks[0].project_id } : null);
   const [warnings, setWarnings] = useState([]);
@@ -222,6 +224,35 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
       setTabItem('pmpulse_employee_active_view', activeView);
     }
   }, [activeView]);
+
+  const triggerOrgAccessDenied = useCallback((featureLabel = 'Sprint History') => {
+    setAccessDeniedToast({
+      title: 'Access Denied by Admin',
+      message: `${featureLabel} is disabled while your organization workspace is Inactive.`,
+    });
+  }, []);
+
+  const handleOpenSprintHistory = useCallback(async () => {
+    const allowed = await verifyOrgAnalyticsAccess(user, updateUser);
+    if (!allowed) {
+      triggerOrgAccessDenied('Sprint History');
+      return;
+    }
+    setActiveView('sprint_history');
+  }, [user, updateUser, triggerOrgAccessDenied]);
+
+  // Guard persisted sprint_history view if organization was switched to Inactive
+  useEffect(() => {
+    if (activeView !== 'sprint_history') return;
+    let cancelled = false;
+    verifyOrgAnalyticsAccess(user, updateUser).then((allowed) => {
+      if (!cancelled && !allowed) {
+        setActiveView('list');
+        triggerOrgAccessDenied('Sprint History');
+      }
+    });
+    return () => { cancelled = true; };
+  }, [activeView, user, updateUser, triggerOrgAccessDenied]);
 
   // Single source of truth for navigation tabs
   const NAVIGATION_TABS = [
@@ -2041,7 +2072,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
         {NAVIGATION_TABS.map(tab => (
           <button
             key={tab.id}
-            onClick={() => setActiveView(tab.id)}
+            onClick={() => (tab.id === 'sprint_history' ? handleOpenSprintHistory() : setActiveView(tab.id))}
             className={`pb-3 text-sm font-medium transition-colors whitespace-nowrap ${
               activeView === tab.id
                 ? 'border-b-2 border-yellow-500 text-yellow-600 dark:text-yellow-500'
@@ -2066,7 +2097,7 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
               ? () => onNavigateTab('employee_daily_logs', selectedWorkspace.id)
               : undefined
           }
-          onOpenSprintHistory={() => setActiveView('sprint_history')}
+          onOpenSprintHistory={handleOpenSprintHistory}
           onCompleteSprint={handleCompleteActiveSprint}
           canManageSprint={user?.user_type === 'pm' || user?.user_type === 'superuser'}
         />
@@ -3246,7 +3277,8 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
       )}
 
       {/* Sprint History & Velocity Archive View */}
-      {activeView === 'sprint_history' && (
+      {activeView === 'sprint_history' &&
+        String(user?.organization_status || 'active').toLowerCase() !== 'inactive' && (
         <SprintHistoryArchive
           selectedWorkspace={selectedWorkspace}
           onBackToSprint={() => setActiveView('list')}
@@ -3897,6 +3929,12 @@ export default function EmployeeDashboard({ selectedWorkspace: propWorkspace, on
           "Are there any blockers mentioned in my recent work logs?",
           "What is my task completion rate across my assigned projects?"
         ]}
+      />
+
+      <AccessDeniedToast
+        toast={accessDeniedToast}
+        onDismiss={() => setAccessDeniedToast(null)}
+        durationMs={5000}
       />
 
     </div>

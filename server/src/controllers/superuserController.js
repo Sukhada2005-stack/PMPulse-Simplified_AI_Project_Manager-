@@ -8,6 +8,13 @@ const EMAIL_FORMAT_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export const createPM = async (req, res) => {
     try {
+        if (String(req.user?.organization_status || 'active').toLowerCase() === 'inactive') {
+            return res.status(403).json({
+                error: 'Access Denied by Admin',
+                code: 'ORG_INACTIVE',
+            });
+        }
+
         const {
             full_name,
             email,
