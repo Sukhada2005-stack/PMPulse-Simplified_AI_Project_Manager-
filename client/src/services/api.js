@@ -6,7 +6,6 @@ const PUBLIC_AUTH_ENDPOINTS = new Set([
   '/auth/login',
   '/auth/check-role',
   '/auth/set-permanent-password',
-  '/auth/users',
 ]);
 
 let hasDispatchedSessionExpired = false;

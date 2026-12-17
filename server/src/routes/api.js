@@ -13,19 +13,68 @@ import { handleEmployeeCopilot, handlePMCopilot, handleSuperuserCopilot } from '
 import { generateExecutiveReport } from '../controllers/reportController.js';
 import { getMyProfile, updateMyProfile, downloadMyResume, getUserProfileById } from '../controllers/profileController.js';
 import { authenticateToken, requirePM, requireSuperuser, requireAdmin } from '../middleware/auth.js';
+import rateLimit from 'express-rate-limit';
 import multer from 'multer';
+import path from 'path';
 
-const upload = multer({ storage: multer.memoryStorage() });
+const ALLOWED_SPREADSHEET_EXTS = new Set(['.xlsx', '.xls', '.csv']);
+const ALLOWED_SPREADSHEET_MIMES = new Set([
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel',
+    'text/csv',
+    'application/csv',
+    'application/octet-stream',
+]);
+
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: {
+        fileSize: 10 * 1024 * 1024, // 10 MB max
+        files: 1,
+    },
+    fileFilter: (req, file, cb) => {
+        const ext = path.extname(String(file?.originalname || '')).toLowerCase();
+        const mime = String(file?.mimetype || '').toLowerCase();
+        if (!ALLOWED_SPREADSHEET_EXTS.has(ext) || !ALLOWED_SPREADSHEET_MIMES.has(mime)) {
+            return cb(new Error('Only Excel (.xlsx, .xls) or CSV (.csv) files are allowed'));
+        }
+        cb(null, true);
+    },
+});
+
+const handleSpreadsheetUpload = (req, res, next) => {
+    upload.single('file')(req, res, (err) => {
+        if (!err) return next();
+        const statusCode = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+        return res.status(statusCode).json({ error: err.message || 'Invalid file upload' });
+    });
+};
+
+const authRateLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many authentication attempts. Please try again in 15 minutes.' },
+});
+
+const aiRateLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many AI requests. Please wait a minute before trying again.' },
+});
 
 const router = express.Router();
 
 // --- Authentication & User Switcher ---
-router.post('/auth/check-role', checkRole);
-router.post('/auth/login', login);
-router.post('/auth/set-permanent-password', setPermanentPassword);
+router.post('/auth/check-role', authRateLimiter, checkRole);
+router.post('/auth/login', authRateLimiter, login);
+router.post('/auth/set-permanent-password', authRateLimiter, setPermanentPassword);
 router.post('/auth/change-password', authenticateToken, changePassword);
 router.get('/auth/me', authenticateToken, getMe);
-router.get('/auth/users', listAllUsers);
+router.get('/auth/users', authenticateToken, listAllUsers);
 
 // --- Personal Profile ---
 router.get('/profile/me', authenticateToken, getMyProfile);
@@ -42,8 +91,8 @@ router.put('/employees/:id', authenticateToken, requirePM, updateEmployee);
 router.get('/employees/my/warnings', authenticateToken, getMyWarnings);
 router.post('/employees/:id/warnings', authenticateToken, requirePM, sendWarning);
 router.get('/employees/:id/projects', authenticateToken, requirePM, getEmployeeProjects);
-router.get('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);
-router.post('/employees/:id/analytics', authenticateToken, requirePM, getEmployeeAnalytics);
+router.get('/employees/:id/analytics', authenticateToken, requirePM, aiRateLimiter, getEmployeeAnalytics);
+router.post('/employees/:id/analytics', authenticateToken, requirePM, aiRateLimiter, getEmployeeAnalytics);
 router.delete('/employees/:id', authenticateToken, requirePM, deleteEmployee);
 
 // --- Platform Admin Operations ---
@@ -84,7 +133,7 @@ router.get('/workspaces/:id/tasks', authenticateToken, getProjectTasks);
 router.post('/workspaces/:id/tasks', authenticateToken, createWorkspaceTask);
 router.put('/workspaces/:id/tasks/:taskId', authenticateToken, updateWorkspaceTask);
 router.post('/workspaces/:id/tasks/sync', authenticateToken, syncWorkspaceTasks);
-router.post('/workspaces/:id/tasks/import', authenticateToken, requirePM, upload.single('file'), importProjectTasks);
+router.post('/workspaces/:id/tasks/import', authenticateToken, requirePM, handleSpreadsheetUpload, importProjectTasks);
 router.delete('/workspaces/:id/tasks/:taskId', authenticateToken, requirePM, deleteWorkspaceTask);
 router.delete('/workspaces/:id/tasks', authenticateToken, requirePM, deleteProjectTasks);
 
@@ -105,19 +154,19 @@ router.post('/projects/:id/messages/seen', authenticateToken, markProjectMessage
 
 // --- Daily Submissions & Interactive Calendar Matrix ---
 router.post('/tasks/:id/daily-log', authenticateToken, submitDailyLog);
-router.post('/daily-logs/parse-voice', authenticateToken, parseVoiceStandup);
+router.post('/daily-logs/parse-voice', authenticateToken, aiRateLimiter, parseVoiceStandup);
 router.get('/daily-logs/my', authenticateToken, getMyDailyLogs);
 router.get('/daily-logs/active-blockers', authenticateToken, getActiveBlockers);
 router.get('/projects/:id/matrix', authenticateToken, requirePM, getProjectMatrix);
 router.get('/matrix/fleet', authenticateToken, requirePM, getFleetMatrix);
 
 // --- Multi-Dimensional AI Summary Engine & Executive Sprint Report ---
-router.post('/ai/summarize', authenticateToken, requirePM, generateSummary);
-router.post('/projects/:id/executive-sprint-report', authenticateToken, requirePM, generateExecutiveReport);
+router.post('/ai/summarize', authenticateToken, requirePM, aiRateLimiter, generateSummary);
+router.post('/projects/:id/executive-sprint-report', authenticateToken, requirePM, aiRateLimiter, generateExecutiveReport);
 
 // --- Role-Scoped Conversational AI Copilots ---
-router.post('/copilot/employee', authenticateToken, handleEmployeeCopilot);
-router.post('/copilot/pm', authenticateToken, requirePM, handlePMCopilot);
-router.post('/copilot/superuser', authenticateToken, requireSuperuser, handleSuperuserCopilot);
+router.post('/copilot/employee', authenticateToken, aiRateLimiter, handleEmployeeCopilot);
+router.post('/copilot/pm', authenticateToken, requirePM, aiRateLimiter, handlePMCopilot);
+router.post('/copilot/superuser', authenticateToken, requireSuperuser, aiRateLimiter, handleSuperuserCopilot);
 
 export default router;

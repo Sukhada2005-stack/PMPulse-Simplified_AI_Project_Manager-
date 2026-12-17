@@ -26,15 +26,7 @@ export const login = (req, res) => {
             return res.status(401).json({ error: 'Invalid email credentials' });
         }
 
-        let isMatch = bcrypt.compareSync(password, user.password_hash);
-        if (!isMatch) {
-            const username = user.email.split('@')[0];
-            if (password === 'password123' || password === `${username}@acubeai`) {
-                isMatch = true;
-                const newHash = bcrypt.hashSync(password, 10);
-                db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(newHash, user.id);
-            }
-        }
+        const isMatch = bcrypt.compareSync(password, user.password_hash);
         if (!isMatch) {
             return res.status(401).json({ error: 'Invalid password' });
         }
@@ -88,13 +80,7 @@ export const setPermanentPassword = (req, res) => {
             return res.status(400).json({ error: 'Permanent password already set' });
         }
 
-        let isMatch = bcrypt.compareSync(initial_password, user.password_hash);
-        if (!isMatch) {
-            const username = user.email.split('@')[0];
-            if (initial_password === 'password123' || initial_password === `${username}@acubeai`) {
-                isMatch = true;
-            }
-        }
+        const isMatch = bcrypt.compareSync(initial_password, user.password_hash);
         if (!isMatch) {
             return res.status(401).json({ error: 'Invalid initial password' });
         }
@@ -211,14 +197,33 @@ export const changePassword = (req, res) => {
     }
 };
 
-// Fast user switcher list for presentation & demonstration
+// Tenant-scoped directory list for authenticated sessions
 export const listAllUsers = (req, res) => {
     try {
-        const users = db.prepare(`
-            SELECT id, email, full_name, role_title, user_type, status, avatar_url, created_at 
-            FROM users 
-            ORDER BY user_type DESC, full_name ASC
-        `).all();
+        const isAdmin = req.user?.user_type === 'admin';
+        const orgId = req.user?.organization_id ?? null;
+
+        let users;
+        if (isAdmin) {
+            users = db.prepare(`
+                SELECT id, email, full_name, role_title, user_type, status, avatar_url, organization_id, created_at
+                FROM users
+                ORDER BY user_type DESC, full_name ASC
+            `).all();
+        } else if (orgId != null) {
+            users = db.prepare(`
+                SELECT id, email, full_name, role_title, user_type, status, avatar_url, organization_id, created_at
+                FROM users
+                WHERE organization_id = ?
+                ORDER BY user_type DESC, full_name ASC
+            `).all(orgId);
+        } else {
+            users = db.prepare(`
+                SELECT id, email, full_name, role_title, user_type, status, avatar_url, organization_id, created_at
+                FROM users
+                WHERE id = ?
+            `).all(req.user.id);
+        }
         res.json({ users });
     } catch (err) {
         res.status(500).json({ error: err.message });

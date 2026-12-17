@@ -43,6 +43,7 @@ export function AuthProvider({ children }) {
             setToken(savedToken);
             setSessionExpired(false);
             setStoredUser(res.user);
+            await fetchAllUsers();
           } else {
             throw new Error('User not found');
           }
@@ -54,6 +55,7 @@ export function AuthProvider({ children }) {
           clearStoredUser();
           setToken(null);
           setUser(null);
+          setAllUsers([]);
           setSessionExpired(false);
         }
       } else {
@@ -62,10 +64,10 @@ export function AuthProvider({ children }) {
         clearStoredUser();
         setToken(null);
         setUser(null);
+        setAllUsers([]);
         setSessionExpired(false);
       }
 
-      await fetchAllUsers();
       setLoading(false);
     };
     initAuth();
@@ -191,6 +193,7 @@ export function AuthProvider({ children }) {
       setToken(res.token);
       setUser(res.user);
       setSessionExpired(false);
+      fetchAllUsers();
     }
     return res;
   };
@@ -208,12 +211,14 @@ export function AuthProvider({ children }) {
     setToken(tokenData);
     setUser(userData);
     setSessionExpired(false);
+    fetchAllUsers();
   };
 
   const logout = () => {
     clearTabSession();
     setToken(null);
     setUser(null);
+    setAllUsers([]);
     setSessionExpired(false);
   };
 
